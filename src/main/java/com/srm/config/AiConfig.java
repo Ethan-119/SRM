@@ -2,6 +2,7 @@ package com.srm.config;
 
 import com.srm.modules.agent.tools.GraphAnalysisTools;
 import com.srm.modules.agent.tools.PriceTools;
+import com.srm.modules.agent.tools.RagSearchTools;
 import com.srm.modules.agent.tools.StatusFlowTools;
 import com.srm.modules.agent.tools.SupplierTools;
 import org.springframework.ai.chat.client.ChatClient;
@@ -24,9 +25,10 @@ public class AiConfig {
                                       SupplierTools supplierTools,
                                       PriceTools priceTools,
                                       StatusFlowTools statusFlowTools,
-                                      GraphAnalysisTools graphAnalysisTools) {
+                                      GraphAnalysisTools graphAnalysisTools,
+                                      RagSearchTools ragSearchTools) {
         return ChatClient.builder(chatModel)
-                .defaultTools(supplierTools, priceTools, statusFlowTools, graphAnalysisTools)
+                .defaultTools(supplierTools, priceTools, statusFlowTools, graphAnalysisTools, ragSearchTools)
                 .build();
     }
 }

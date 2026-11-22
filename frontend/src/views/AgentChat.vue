@@ -302,12 +302,21 @@ function buildChartOption(spec) {
     }
     case 'bar': {
       const palette = ['#7aa2d1', '#8b9bb0', '#6fb58f', '#c6a15f', '#d27486']
+      const cats = spec.categories || []
+      // 分类多或名称长时旋转 X 轴标签，避免文字重叠
+      const maxLen = cats.reduce((m, c) => Math.max(m, String(c ?? '').length), 0)
+      const crowded = cats.length > 3 || maxLen > 6
+      const rotate = crowded ? 30 : 0
       return {
         backgroundColor: 'transparent',
         tooltip: { trigger: 'axis' },
         legend: { top: 0, textStyle: { color: '#94a3b8' } },
-        grid: { left: 50, right: 20, top: 36, bottom: 40 },
-        xAxis: { type: 'category', data: spec.categories || [], axisLabel: { color: '#94a3b8', interval: 0 } },
+        grid: { left: 50, right: 20, top: 36, bottom: crowded ? 68 : 40 },
+        xAxis: {
+          type: 'category',
+          data: cats,
+          axisLabel: { color: '#94a3b8', interval: 0, rotate },
+        },
         yAxis: {
           type: 'value',
           axisLabel: { color: '#94a3b8' },
@@ -325,14 +334,16 @@ function buildChartOption(spec) {
       return {
         backgroundColor: 'transparent',
         tooltip: { trigger: 'item' },
-        legend: { bottom: 0, textStyle: { color: '#94a3b8' } },
+        // 名称统一走底部图例（可滚动），扇区外不再放标签，避免分类多时标签互相重叠
+        legend: { bottom: 0, type: 'scroll', textStyle: { color: '#94a3b8' } },
         series: [
           {
             type: 'pie',
             radius: ['42%', '68%'],
-            center: ['50%', '46%'],
+            center: ['50%', '40%'],
             data: (spec.data || []).map((d) => ({ name: d.name, value: d.value })),
-            label: { color: '#94a3b8' },
+            label: { show: false },
+            emphasis: { label: { show: true, color: '#e2e8f0', formatter: '{b}: {c}' } },
             itemStyle: { borderColor: '#101318', borderWidth: 2 },
           },
         ],
