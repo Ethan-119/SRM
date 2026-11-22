@@ -25,11 +25,12 @@ public class RagEvalController {
     private final RagEvalStoreService ragEvalStoreService;
     private final RabbitTemplate rabbitTemplate;
 
-    @Operation(summary = "提交评测任务（异步）")
+    @Operation(summary = "提交评测任务（异步），ablate 可选：FULL/NO_GRAPH/NO_RERANK/VECTOR_ONLY")
     @PostMapping("/run")
-    public Result<Long> run(@RequestParam(defaultValue = "5") int k) {
-        Long runId = ragEvalStoreService.createPendingRun("golden-dataset.yml", k);
-        rabbitTemplate.convertAndSend(RabbitMqConfig.RAG_EVAL_QUEUE, new EvalTaskMessage(runId, k));
+    public Result<Long> run(@RequestParam(defaultValue = "5") int k,
+                            @RequestParam(defaultValue = "") String ablate) {
+        Long runId = ragEvalStoreService.createPendingRun("golden-dataset.yml", k, ablate);
+        rabbitTemplate.convertAndSend(RabbitMqConfig.RAG_EVAL_QUEUE, new EvalTaskMessage(runId, k, ablate));
         return Result.ok(runId);
     }
 

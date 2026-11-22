@@ -1,5 +1,6 @@
 package com.srm.modules.rag.eval.model;
 
+import com.srm.modules.rag.vo.RetrievalTrace;
 import lombok.Data;
 
 import java.util.List;
@@ -54,4 +55,7 @@ public class EvalResult {
 
     /** 难度 */
     private String difficulty;
+
+    /** 分层 trace（向量原始命中 / Neo4j 过滤 / rerank / 分层耗时），用于归因定位。 */
+    private RetrievalTrace trace;
 }

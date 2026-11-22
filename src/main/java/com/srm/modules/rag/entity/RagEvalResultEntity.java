@@ -40,4 +40,7 @@ public class RagEvalResultEntity extends BaseEntity {
     private String tags;
 
     private String difficulty;
+
+    /** 分层 trace（JSON），用于归因定位 */
+    private String trace;
 }

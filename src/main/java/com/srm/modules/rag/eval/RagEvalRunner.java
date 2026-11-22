@@ -4,6 +4,8 @@ import com.srm.modules.rag.eval.model.EvalCase;
 import com.srm.modules.rag.eval.model.EvalReport;
 import com.srm.modules.rag.eval.model.EvalResult;
 import com.srm.modules.rag.service.HybridRagService;
+import com.srm.modules.rag.service.RetrieveMode;
+import com.srm.modules.rag.vo.RagRetrievalResult;
 import com.srm.modules.rag.vo.VectorDocument;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -40,17 +42,22 @@ public class RagEvalRunner {
     private final LlmJudgeService llmJudgeService;
 
     public EvalReport run(List<EvalCase> cases, int k) {
+        return run(cases, k, RetrieveMode.FULL);
+    }
+
+    public EvalReport run(List<EvalCase> cases, int k, RetrieveMode mode) {
         List<EvalResult> results = new ArrayList<>(cases.size());
         for (EvalCase c : cases) {
-            results.add(evaluate(c, k));
+            results.add(evaluate(c, k, mode));
         }
         return buildReport(results);
     }
 
-    private EvalResult evaluate(EvalCase c, int k) {
+    private EvalResult evaluate(EvalCase c, int k, RetrieveMode mode) {
         long start = System.nanoTime();
-        List<VectorDocument> docs = hybridRagService.retrieve(c.getQuestion(), k);
+        RagRetrievalResult retrieval = hybridRagService.retrieveTraced(c.getQuestion(), k, mode);
         long latencyMs = (System.nanoTime() - start) / 1_000_000;
+        List<VectorDocument> docs = retrieval.documents();
 
         List<String> retrievedIds = docs.stream().map(VectorDocument::id).toList();
         Set<String> expected = new HashSet<>(c.getExpectedDocIds());
@@ -74,6 +81,7 @@ public class RagEvalRunner {
         r.setLatencyMs(latencyMs);
         r.setTags(c.getTags());
         r.setDifficulty(c.getDifficulty());
+        r.setTrace(retrieval.trace());
         return r;
     }
 

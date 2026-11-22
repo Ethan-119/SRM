@@ -43,9 +43,17 @@ public class RagDocumentService {
 
     /** 语义检索：向量命中后回查主数据正文。 */
     public List<VectorDocument> search(String query, int topK) {
+        return searchWithHits(query, topK).documents();
+    }
+
+    /**
+     * 语义检索（带原始命中）：同时返回正文文档与 pgvector 原始命中（docId + 相似度）。
+     * 供 {@link com.srm.modules.rag.service.HybridRagService} 做分层 trace。
+     */
+    public SearchResult searchWithHits(String query, int topK) {
         List<VectorHit> hits = pgVectorStoreService.search(query, topK);
         if (hits.isEmpty()) {
-            return List.of();
+            return new SearchResult(List.of(), List.of());
         }
         List<String> ids = hits.stream().map(VectorHit::docId).toList();
         Map<String, RagDocument> docMap = ragDocumentMapper.selectBatchIds(ids).stream()
@@ -59,6 +67,10 @@ public class RagDocumentService {
             }
             result.add(new VectorDocument(doc.getId(), doc.getContent(), doc.getMetadata(), hit.similarity()));
         }
-        return result;
+        return new SearchResult(result, hits);
+    }
+
+    /** 语义检索结果：正文文档 + 原始向量命中。 */
+    public record SearchResult(List<VectorDocument> documents, List<VectorHit> hits) {
     }
 }

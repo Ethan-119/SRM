@@ -22,6 +22,9 @@ public class RagEvalRun extends BaseEntity {
     /** 评测 K 值 */
     private Integer topK;
 
+    /** 消融模式：FULL / NO_GRAPH / NO_RERANK / VECTOR_ONLY */
+    private String ablate;
+
     /** 状态: PENDING-排队中 RUNNING-执行中 COMPLETED-已完成 FAILED-失败 */
     private String status;
 

@@ -334,6 +334,7 @@ CREATE TABLE srm_rag_eval_run (
     run_no           VARCHAR(64)   NOT NULL,
     dataset          VARCHAR(255),
     top_k            INTEGER,
+    ablate           VARCHAR(32),
     status           VARCHAR(32)   DEFAULT 'PENDING',
     total_cases      INTEGER,
     avg_recall       NUMERIC(10,6),
@@ -362,6 +363,7 @@ COMMENT ON COLUMN srm_rag_eval_run.id IS '主键 ID';
 COMMENT ON COLUMN srm_rag_eval_run.run_no IS '批次号';
 COMMENT ON COLUMN srm_rag_eval_run.dataset IS '数据集来源';
 COMMENT ON COLUMN srm_rag_eval_run.top_k IS '评测 K 值';
+COMMENT ON COLUMN srm_rag_eval_run.ablate IS '消融模式: FULL/NO_GRAPH/NO_RERANK/VECTOR_ONLY';
 COMMENT ON COLUMN srm_rag_eval_run.status IS '状态: PENDING-排队中 RUNNING-执行中 COMPLETED-已完成 FAILED-失败';
 COMMENT ON COLUMN srm_rag_eval_run.total_cases IS '用例总数';
 COMMENT ON COLUMN srm_rag_eval_run.avg_recall IS '平均召回率 Recall@K';
@@ -404,6 +406,7 @@ CREATE TABLE srm_rag_eval_result (
     latency_ms        BIGINT,
     tags              VARCHAR(255),
     difficulty        VARCHAR(16),
+    trace             TEXT,
     create_time       TIMESTAMP     NOT NULL DEFAULT now(),
     update_time       TIMESTAMP     NOT NULL DEFAULT now(),
     create_by         BIGINT,
@@ -430,6 +433,7 @@ COMMENT ON COLUMN srm_rag_eval_result.refused IS '是否拒答: 0-否 1-是';
 COMMENT ON COLUMN srm_rag_eval_result.latency_ms IS '检索延迟（毫秒）';
 COMMENT ON COLUMN srm_rag_eval_result.tags IS '标签（逗号分隔）';
 COMMENT ON COLUMN srm_rag_eval_result.difficulty IS '难度';
+COMMENT ON COLUMN srm_rag_eval_result.trace IS '分层 trace（JSON）';
 COMMENT ON COLUMN srm_rag_eval_result.create_time IS '创建时间';
 COMMENT ON COLUMN srm_rag_eval_result.update_time IS '更新时间';
 COMMENT ON COLUMN srm_rag_eval_result.create_by IS '创建人 ID';

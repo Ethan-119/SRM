@@ -3,6 +3,7 @@ package com.srm.modules.rag.eval;
 import com.srm.config.RabbitMqConfig;
 import com.srm.modules.rag.eval.model.EvalReport;
 import com.srm.modules.rag.eval.model.EvalTaskMessage;
+import com.srm.modules.rag.service.RetrieveMode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -22,10 +23,11 @@ public class RagEvalListener {
 
     @RabbitListener(queues = RabbitMqConfig.RAG_EVAL_QUEUE)
     public void onEvalTask(EvalTaskMessage message) {
-        log.info("收到评测任务 runId={}, topK={}", message.runId(), message.topK());
+        RetrieveMode mode = RetrieveMode.from(message.ablate());
+        log.info("收到评测任务 runId={}, topK={}, ablate={}", message.runId(), message.topK(), mode);
         ragEvalStoreService.markRunning(message.runId());
         try {
-            EvalReport report = ragEvalRunner.run(ragEvalService.loadGoldenDataset(), message.topK());
+            EvalReport report = ragEvalRunner.run(ragEvalService.loadGoldenDataset(), message.topK(), mode);
             ragEvalStoreService.markCompleted(message.runId(), report);
             log.info("评测任务完成 runId={}, 用例数={}", message.runId(), report.getTotalCases());
         } catch (Exception e) {

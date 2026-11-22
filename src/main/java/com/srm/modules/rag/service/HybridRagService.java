@@ -1,7 +1,11 @@
 package com.srm.modules.rag.service;
 
 import com.srm.modules.graph.repository.GraphRepository;
+import com.srm.modules.rag.vo.LayerHit;
+import com.srm.modules.rag.vo.RagRetrievalResult;
+import com.srm.modules.rag.vo.RetrievalTrace;
 import com.srm.modules.rag.vo.VectorDocument;
+import com.srm.modules.rag.vo.VectorHit;
 import lombok.RequiredArgsConstructor;
 import org.neo4j.driver.Record;
 import org.springframework.beans.factory.annotation.Value;
@@ -10,6 +14,7 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,30 +41,113 @@ public class HybridRagService {
     private int vectorTopK;
 
     public List<VectorDocument> retrieve(String query, int topK) {
+        return retrieveTraced(query, topK, RetrieveMode.FULL).documents();
+    }
+
+    /**
+     * 带分层 trace 的混合检索；{@code mode} 控制消融，供评测归因。
+     * 返回最终 top-K 文档 + 各中间层原始输出与耗时。
+     */
+    public RagRetrievalResult retrieveTraced(String query, int topK, RetrieveMode mode) {
+        RetrieveMode m = mode == null ? RetrieveMode.FULL : mode;
+        RetrievalTrace trace = new RetrievalTrace();
+        Map<String, Long> lat = new LinkedHashMap<>();
+
         // 1. 向量检索 Top-N
-        List<VectorDocument> candidates = ragDocumentService.search(query, vectorTopK);
+        long t0 = System.nanoTime();
+        RagDocumentService.SearchResult searchResult = ragDocumentService.searchWithHits(query, vectorTopK);
+        lat.put("vector", ms(t0));
+        trace.setVectorRawHits(toLayerHits(searchResult.hits()));
+
+        List<VectorDocument> candidates = searchResult.documents();
         if (candidates.isEmpty()) {
-            return List.of();
+            trace.setLayerLatencyMs(lat);
+            return new RagRetrievalResult(List.of(), trace);
         }
 
-        // 2. 提取候选文档中提到的供应商名称
-        Set<String> mentionedNames = extractMentionedSupplierNames(candidates);
+        // 2. Neo4j 结构化硬过滤（剔除提到不合规供应商的文档；过滤后为空则回退全部）
         List<VectorDocument> compliant = candidates;
-        if (!mentionedNames.isEmpty()) {
-            Set<String> validNames = filterValidActiveSuppliers(mentionedNames);
-            Set<String> invalidNames = new HashSet<>(mentionedNames);
-            invalidNames.removeAll(validNames);
-            // 3. 结构化硬过滤：剔除提到不合规供应商的文档（过滤后为空则回退全部）
-            List<VectorDocument> filtered = candidates.stream()
-                    .filter(d -> !containsAny(d.content(), invalidNames))
-                    .toList();
-            if (!filtered.isEmpty()) {
-                compliant = filtered;
+        boolean doGraph = m != RetrieveMode.NO_GRAPH && m != RetrieveMode.VECTOR_ONLY;
+        if (doGraph) {
+            long t1 = System.nanoTime();
+            Set<String> mentionedNames = extractMentionedSupplierNames(candidates);
+            List<String> invalidNames = new ArrayList<>();
+            if (!mentionedNames.isEmpty()) {
+                Set<String> validNames = filterValidActiveSuppliers(mentionedNames);
+                Set<String> invalidSet = new HashSet<>(mentionedNames);
+                invalidSet.removeAll(validNames);
+                List<VectorDocument> filtered = candidates.stream()
+                        .filter(d -> !containsAny(d.content(), invalidSet))
+                        .toList();
+                if (!filtered.isEmpty()) {
+                    compliant = filtered;
+                }
+                invalidNames.addAll(invalidSet);
+            }
+            lat.put("graph", ms(t1));
+            trace.setFilterInvalidNames(invalidNames);
+            trace.setFilterDroppedDocIds(droppedIds(candidates, compliant));
+        } else {
+            lat.put("graph", 0L);
+        }
+
+        // 3. 交叉编码器重排序（可跳过）
+        List<VectorDocument> finalDocs;
+        boolean doRerank = m != RetrieveMode.NO_RERANK && m != RetrieveMode.VECTOR_ONLY;
+        if (doRerank) {
+            long t2 = System.nanoTime();
+            finalDocs = rerankService.rerank(query, compliant, topK);
+            lat.put("rerank", ms(t2));
+            trace.setRerankHits(toLayerHitsFromDocs(finalDocs));
+        } else {
+            finalDocs = limit(compliant, topK);
+            lat.put("rerank", 0L);
+        }
+
+        trace.setLayerLatencyMs(lat);
+        return new RagRetrievalResult(finalDocs, trace);
+    }
+
+    private List<LayerHit> toLayerHits(List<VectorHit> hits) {
+        List<LayerHit> list = new ArrayList<>(hits.size());
+        for (int i = 0; i < hits.size(); i++) {
+            list.add(new LayerHit(hits.get(i).docId(), hits.get(i).similarity(), i + 1));
+        }
+        return list;
+    }
+
+    private List<LayerHit> toLayerHitsFromDocs(List<VectorDocument> docs) {
+        List<LayerHit> list = new ArrayList<>(docs.size());
+        for (int i = 0; i < docs.size(); i++) {
+            VectorDocument d = docs.get(i);
+            list.add(new LayerHit(d.id(), d.similarity(), i + 1));
+        }
+        return list;
+    }
+
+    private List<String> droppedIds(List<VectorDocument> before, List<VectorDocument> after) {
+        Set<String> afterIds = new HashSet<>();
+        for (VectorDocument d : after) {
+            afterIds.add(d.id());
+        }
+        List<String> dropped = new ArrayList<>();
+        for (VectorDocument d : before) {
+            if (!afterIds.contains(d.id())) {
+                dropped.add(d.id());
             }
         }
+        return dropped;
+    }
 
-        // 4. 交叉编码器重排序
-        return rerankService.rerank(query, compliant, topK);
+    private List<VectorDocument> limit(List<VectorDocument> docs, int topK) {
+        if (docs.size() <= topK) {
+            return docs;
+        }
+        return new ArrayList<>(docs.subList(0, topK));
+    }
+
+    private long ms(long startNano) {
+        return (System.nanoTime() - startNano) / 1_000_000;
     }
 
     /** 提取文档内容中出现的所有供应商名称。 */

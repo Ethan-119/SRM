@@ -30,11 +30,12 @@ public class RagEvalStoreService {
     private final RagEvalResultMapper resultMapper;
 
     /** 创建「排队中」的评测批次，返回批次 ID。 */
-    public Long createPendingRun(String dataset, int topK) {
+    public Long createPendingRun(String dataset, int topK, String ablate) {
         RagEvalRun run = new RagEvalRun();
         run.setRunNo("EVAL-" + LocalDate.now().format(DATE_FMT) + "-" + (System.currentTimeMillis() % 1000000));
         run.setDataset(dataset);
         run.setTopK(topK);
+        run.setAblate(ablate == null || ablate.isBlank() ? "FULL" : ablate.trim().toUpperCase());
         run.setStatus("PENDING");
         run.setTotalCases(0);
         runMapper.insert(run);
@@ -90,6 +91,7 @@ public class RagEvalStoreService {
                 e.setLatencyMs(r.getLatencyMs());
                 e.setTags(r.getTags() == null ? null : String.join(",", r.getTags()));
                 e.setDifficulty(r.getDifficulty());
+                e.setTrace(r.getTrace() == null ? null : JSONUtil.toJsonStr(r.getTrace()));
                 resultMapper.insert(e);
             }
         }
