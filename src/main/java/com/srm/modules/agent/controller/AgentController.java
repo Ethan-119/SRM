@@ -13,11 +13,14 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
+import reactor.core.Disposable;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 
 /**
  * 内生智能采购助手（Spring AI 内嵌），替代原 Python Agent HTTP 透传。
@@ -49,16 +52,53 @@ public class AgentController {
         response.setHeader("X-Accel-Buffering", "no");
 
         ServletOutputStream out = response.getOutputStream();
+        CountDownLatch finished = new CountDownLatch(1);
+
+        // 显式 subscribe + dispose：客户端断开时（写出失败 → onError）会取消上游订阅，
+        // 从而触发 AgentService.stream 里的 doFinally（落库半截答案 + 释放 session 信号量）。
+        // 原来的 toIterable() 阻塞迭代在写出异常时不会取消订阅，doFinally 收不到 CANCEL。
+        Disposable subscription = agentService.stream(request.getQuery(), request.getSessionId(), userId)
+                .doFinally(sig -> finished.countDown())
+                .subscribe(
+                        chunk -> writeSse(out, "data: " + sseContent(chunk) + "\n\n"),
+                        err -> {
+                            if (err instanceof UncheckedIOException) {
+                                // 客户端断开导致的写失败，属正常，静默
+                            } else {
+                                log.error("Agent stream failed", err);
+                                writeSseQuietly(out, "data: {\"content\": \"[错误] AI 服务暂时不可用，请稍后重试\"}\n\n");
+                                writeSseQuietly(out, "data: {\"done\": true}\n\n");
+                            }
+                        },
+                        () -> writeSseQuietly(out, "data: {\"done\": true}\n\n"));
+
         try {
-            for (String chunk : agentService.stream(request.getQuery(), request.getSessionId(), userId).toIterable()) {
-                out.write(("data: " + sseContent(chunk) + "\n\n").getBytes(StandardCharsets.UTF_8));
-                out.flush();
-            }
-            out.write("data: {\"done\": true}\n\n".getBytes(StandardCharsets.UTF_8));
+            finished.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            // 正常结束/出错时订阅已终止，dispose 是空操作；若线程被中断提前退出，则主动取消订阅
+            subscription.dispose();
+        }
+    }
+
+    /** 写 SSE 数据；写出失败抛 UncheckedIOException，作为 onError 触发上游取消。 */
+    private void writeSse(ServletOutputStream out, String data) {
+        try {
+            out.write(data.getBytes(StandardCharsets.UTF_8));
             out.flush();
-        } catch (Exception e) {
-            log.error("Agent stream failed", e);
-            writeError(out);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** 写 SSE 数据；失败静默（用于 done/错误标记，客户端已断开时无需处理）。 */
+    private void writeSseQuietly(ServletOutputStream out, String data) {
+        try {
+            out.write(data.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        } catch (IOException ignored) {
+            // 连接已断开，忽略
         }
     }
 
@@ -77,15 +117,5 @@ public class AgentController {
 
     private String sseContent(String chunk) {
         return JSONUtil.toJsonStr(Map.of("content", chunk));
-    }
-
-    private void writeError(ServletOutputStream out) {
-        try {
-            out.write(("data: {\"content\": \"[错误] AI 服务暂时不可用，请稍后重试\"}\n\n").getBytes(StandardCharsets.UTF_8));
-            out.write("data: {\"done\": true}\n\n".getBytes(StandardCharsets.UTF_8));
-            out.flush();
-        } catch (IOException ignored) {
-            // 连接已断开，忽略
-        }
     }
 }
