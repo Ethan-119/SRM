@@ -46,6 +46,8 @@ public class HybridRagService {
 
     /**
      * 带分层 trace 的混合检索；{@code mode} 控制消融，供评测归因。
+     * <p>消融开关只影响三层中的后两层：Neo4j 合规过滤与 rerank 精排；
+     * 向量召回始终执行，作为后续两层的候选池（见 {@link RetrieveMode} 各模式定义）。</p>
      * 返回最终 top-K 文档 + 各中间层原始输出与耗时。
      */
     public RagRetrievalResult retrieveTraced(String query, int topK, RetrieveMode mode) {
@@ -67,6 +69,7 @@ public class HybridRagService {
 
         // 2. Neo4j 结构化硬过滤（剔除提到不合规供应商的文档；过滤后为空则回退全部）
         List<VectorDocument> compliant = candidates;
+        // 消融开关：NO_GRAPH / VECTOR_ONLY 跳过合规过滤，向量候选直接进入下一步
         boolean doGraph = m != RetrieveMode.NO_GRAPH && m != RetrieveMode.VECTOR_ONLY;
         if (doGraph) {
             long t1 = System.nanoTime();
@@ -93,6 +96,7 @@ public class HybridRagService {
 
         // 3. 交叉编码器重排序（可跳过）
         List<VectorDocument> finalDocs;
+        // 消融开关：NO_RERANK / VECTOR_ONLY 跳过精排，直接按向量相似度序截断 Top-K
         boolean doRerank = m != RetrieveMode.NO_RERANK && m != RetrieveMode.VECTOR_ONLY;
         if (doRerank) {
             long t2 = System.nanoTime();

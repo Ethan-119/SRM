@@ -25,7 +25,12 @@ public class RagEvalController {
     private final RagEvalStoreService ragEvalStoreService;
     private final RabbitTemplate rabbitTemplate;
 
-    @Operation(summary = "提交评测任务（异步），ablate 可选：FULL/NO_GRAPH/NO_RERANK/VECTOR_ONLY")
+    @Operation(
+            summary = "提交评测任务（异步），ablate 可选：FULL/NO_GRAPH/NO_RERANK/VECTOR_ONLY",
+            description = "消融模式（对照实验）：FULL=完整链路(向量召回+Neo4j合规过滤+rerank精排)；"
+                    + "NO_GRAPH=跳过合规过滤；NO_RERANK=跳过rerank精排；VECTOR_ONLY=纯向量。"
+                    + "不传或非法值回退为 FULL。"
+    )
     @PostMapping("/run")
     public Result<Long> run(@RequestParam(defaultValue = "5") int k,
                             @RequestParam(defaultValue = "") String ablate) {

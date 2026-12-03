@@ -22,7 +22,12 @@ public class RagEvalRun extends BaseEntity {
     /** 评测 K 值 */
     private Integer topK;
 
-    /** 消融模式：FULL / NO_GRAPH / NO_RERANK / VECTOR_ONLY */
+    /**
+     * 消融模式（对照实验，定位漏召回来自哪一层）：
+     * FULL=完整链路基线 / NO_GRAPH=跳过 Neo4j 合规过滤 / NO_RERANK=跳过 rerank 精排 /
+     * VECTOR_ONLY=纯向量。
+     * 取值与解析逻辑见 {@link com.srm.modules.rag.service.RetrieveMode}，空值按 FULL 处理。
+     */
     private String ablate;
 
     /** 状态: PENDING-排队中 RUNNING-执行中 COMPLETED-已完成 FAILED-失败 */

@@ -5,7 +5,9 @@ package com.srm.modules.rag.eval.model;
  *
  * @param runId  评测批次 ID
  * @param topK   评测 K 值
- * @param ablate 消融模式（FULL / NO_GRAPH / NO_RERANK / VECTOR_ONLY，空即 FULL）
+ * @param ablate 消融模式（对照实验）：FULL=完整链路基线 / NO_GRAPH=跳过 Neo4j 合规过滤 /
+ *               NO_RERANK=跳过 rerank 精排 / VECTOR_ONLY=纯向量；空值或非法值按 FULL 处理。
+ *               解析逻辑见 {@link com.srm.modules.rag.service.RetrieveMode}。
  */
 public record EvalTaskMessage(Long runId, int topK, String ablate) {
 }
