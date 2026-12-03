@@ -1,7 +1,11 @@
 package com.srm.modules.agent.service;
 
+import com.srm.common.CacheConstants;
+import com.srm.common.exception.BusinessException;
 import com.srm.modules.agent.dto.ChatMessage;
 import lombok.RequiredArgsConstructor;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -10,12 +14,14 @@ import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 内生智能采购 Agent（Spring AI 内嵌）。
  * 直接调用 Java 业务服务工具，替代原 Python HTTP 透传。
+ *
+ * <p>会话记忆并发控制：Redisson 分布式锁，粒度「用户 + 会话」
+ * （srm:lock:agent:history:{userId}:{sessionId}），同一会话串行写、不同会话互不阻塞。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -47,34 +53,39 @@ public class AgentService {
     private final ChatClient chatClient;
     private final ChatHistoryService chatHistoryService;
 
-    /**
-     * 每个 session 一个信号量（初始 1 许可）：串行化同一会话内的「读历史 + 写历史」，
-     * 防止并发消息乱序/竞态。用 {@link Semaphore} 而非 ReentrantLock，因为锁在请求线程获取、
-     * 在 Reactor 线程（doFinally）释放，Semaphore 允许跨线程 release。
-     */
-    private final ConcurrentHashMap<String, Semaphore> sessionLocks = new ConcurrentHashMap<>();
+    private final RedissonClient redissonClient;
 
     /** 非流式对话。 */
     public String chat(String query, String sessionId, Long userId) {
-        List<Message> history = toAiMessages(chatHistoryService.get(sessionId, userId));
-        chatHistoryService.append(sessionId, userId, new ChatMessage("user", query));
+        String lockKey = CacheConstants.LOCK_AGENT_HISTORY + userId + ":" + sessionId;
+        RLock lock = redissonClient.getLock(lockKey);
+        acquire(lock);
 
-        String answer = chatClient.prompt()
-                .system(SYSTEM_PROMPT)
-                .messages(history)
-                .user(query)
-                .call()
-                .content();
+        try {
+            List<Message> history = toAiMessages(chatHistoryService.get(sessionId, userId));
+            chatHistoryService.append(sessionId, userId, new ChatMessage("user", query));
 
-        chatHistoryService.append(sessionId, userId, new ChatMessage("assistant", answer));
-        return answer;
+            String answer = chatClient.prompt()
+                    .system(SYSTEM_PROMPT)
+                    .messages(history)
+                    .user(query)
+                    .call()
+                    .content();
+
+            chatHistoryService.append(sessionId, userId, new ChatMessage("assistant", answer));
+            return answer;
+        } finally {
+            unlockIfHeld(lock);
+        }
     }
 
     /** 流式对话（SSE），返回逐 token 的文本流，并在完成/断连时把已生成内容写入历史。 */
     public Flux<String> stream(String query, String sessionId, Long userId) {
-        String lockKey = userId + ":" + sessionId;
-        Semaphore semaphore = sessionLocks.computeIfAbsent(lockKey, k -> new Semaphore(1));
-        semaphore.acquireUninterruptibly();
+        String lockKey = CacheConstants.LOCK_AGENT_HISTORY + userId + ":" + sessionId;
+        RLock lock = redissonClient.getLock(lockKey);
+        acquire(lock);
+        long holderThreadId = Thread.currentThread().getId();
+
         try {
             List<Message> history = toAiMessages(chatHistoryService.get(sessionId, userId));
             chatHistoryService.append(sessionId, userId, new ChatMessage("user", query));
@@ -95,11 +106,12 @@ public class AgentService {
                                         new ChatMessage("assistant", full.toString()));
                             }
                         } finally {
-                            semaphore.release();
+                            // 锁在请求线程获取、在 Reactor 线程释放：按持有者线程 ID 解锁
+                            lock.unlockAsync(holderThreadId);
                         }
                     });
         } catch (Exception e) {
-            semaphore.release();
+            unlockIfHeld(lock);
             throw e;
         }
     }
@@ -110,6 +122,23 @@ public class AgentService {
 
     public void clearHistory(String sessionId, Long userId) {
         chatHistoryService.clear(sessionId, userId);
+    }
+
+    private void acquire(RLock lock) {
+        try {
+            if (!lock.tryLock(10, TimeUnit.SECONDS)) {
+                throw new BusinessException(429, "操作过于频繁，请稍后重试");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException("系统繁忙，请稍后重试");
+        }
+    }
+
+    private void unlockIfHeld(RLock lock) {
+        if (lock.isHeldByCurrentThread()) {
+            lock.unlock();
+        }
     }
 
     private List<Message> toAiMessages(List<ChatMessage> messages) {

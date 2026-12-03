@@ -55,4 +55,7 @@ public final class CacheConstants {
 
     /** Agent 会话历史 — Redis 短期窗口（LIST），长期记忆在 PG srm_agent_message 表 */
     public static final String AGENT_HISTORY_KEY = "srm:agent:history:";
+
+    /** Agent 会话记忆分布式锁 — 按「用户 + 会话」粒度，串行化同一会话内的读改写 */
+    public static final String LOCK_AGENT_HISTORY = "srm:lock:agent:history:";
 }
