@@ -1,9 +1,9 @@
 package com.srm.modules.user.controller;
 
-import com.srm.common.CacheConstants;
+import cn.dev33.satoken.stp.StpUtil;
+import cn.dev33.satoken.stp.parameter.SaLoginParameter;
 import com.srm.common.Result;
 import com.srm.common.exception.BusinessException;
-import com.srm.common.util.JwtUtil;
 import com.srm.modules.user.dto.LoginDTO;
 import com.srm.modules.user.entity.User;
 import com.srm.modules.user.service.UserService;
@@ -14,10 +14,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import at.favre.lib.crypto.bcrypt.BCrypt;
 import org.springframework.beans.BeanUtils;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.web.bind.annotation.*;
-
-import java.time.Duration;
 
 @Tag(name = "登录认证")
 @RestController
@@ -26,7 +23,6 @@ import java.time.Duration;
 public class AuthController {
 
     private final UserService userService;
-    private final StringRedisTemplate stringRedisTemplate;
 
     @Operation(summary = "用户登录")
     @PostMapping("/login")
@@ -48,18 +44,19 @@ public class AuthController {
             throw new BusinessException(403, "账号已被禁用，请联系管理员");
         }
 
-        // 4. 生成 Token
-        String token = JwtUtil.generate(user.getId(), user.getUsername(), user.getIsAdmin());
+        // 4. Sa-Token 登录（isConcurrent=false：新登录挤掉旧登录，实现单设备登录）
+        StpUtil.login(user.getId(), new SaLoginParameter()
+                .setIsConcurrent(false)
+                .setIsShare(false));
 
-        // 5. 存储 Token 到 Redis（覆盖旧 Token，实现单设备登录）
-        String tokenKey = CacheConstants.LOGIN_TOKEN_KEY + user.getId();
-        stringRedisTemplate.opsForValue().set(tokenKey, token,
-                Duration.ofHours(CacheConstants.TOKEN_TTL_HOURS));
+        // 5. 将业务字段写入 Account-Session，后续从 StpUtil.getSession() 读取
+        StpUtil.getSession().set("username", user.getUsername());
+        StpUtil.getSession().set("isAdmin", user.getIsAdmin());
 
-        // 6. 构造响应
+        // 6. 构造响应（token 保持裸 token，前端仍按 Bearer 前缀拼接请求头）
         LoginVO vo = new LoginVO();
         BeanUtils.copyProperties(user, vo);
-        vo.setToken(token);
+        vo.setToken(StpUtil.getTokenInfo().getTokenValue());
         vo.setUserId(user.getId());
 
         return Result.ok("登录成功", vo);
@@ -67,13 +64,9 @@ public class AuthController {
 
     @Operation(summary = "用户退出")
     @PostMapping("/logout")
-    public Result<String> logout(@RequestHeader("Authorization") String authHeader) {
-        if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            String token = authHeader.substring(7);
-            if (JwtUtil.isValid(token)) {
-                Long userId = JwtUtil.getUserId(token);
-                stringRedisTemplate.delete(CacheConstants.LOGIN_TOKEN_KEY + userId);
-            }
+    public Result<String> logout() {
+        if (StpUtil.isLogin()) {
+            StpUtil.logout();
         }
         return Result.ok("已退出");
     }

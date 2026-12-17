@@ -1,10 +1,12 @@
 package com.srm.modules.agent.tools;
 
 import com.srm.modules.graph.service.GraphIntelligenceService;
+import com.srm.modules.graph.service.SupplierGraphScoreService;
 import com.srm.modules.graph.service.SupplierScoreService;
 import com.srm.modules.graph.vo.AlternativeSupplierVO;
 import com.srm.modules.graph.vo.BuyerProfileVO;
 import com.srm.modules.graph.vo.ConcentrationRiskVO;
+import com.srm.modules.graph.vo.SupplierGraphScoreVO;
 import com.srm.modules.graph.vo.SupplierScoreVO;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.tool.annotation.Tool;
@@ -24,6 +26,7 @@ public class GraphAnalysisTools {
 
     private final GraphIntelligenceService graphIntelligenceService;
     private final SupplierScoreService supplierScoreService;
+    private final SupplierGraphScoreService supplierGraphScoreService;
 
     @Tool(description = "分析某物料的供应链集中度风险（赫芬达尔指数 HHI），返回供应商数量、HHI 与风险等级")
     public String analyzeConcentrationRisk(@ToolParam(description = "物料名称") String materialName) {
@@ -74,6 +77,30 @@ public class GraphAnalysisTools {
         return sb.toString();
     }
 
+    @Tool(description = "计算供应商图谱风险评分（HHI 50% + PageRank 30% + LLM 20%，分数越高风险越高），返回总分、三项分值、风险等级和供应商质量分")
+    public String scoreSupplierGraphRisk(@ToolParam(description = "供应商ID") Long supplierId) {
+        SupplierGraphScoreVO vo = supplierGraphScoreService.getScore(supplierId);
+        if (vo == null || vo.getTotalScore() == null) {
+            return "该供应商暂无图谱风险评分数据。";
+        }
+        StringBuilder sb = new StringBuilder("供应商「").append(vo.getSupplierName())
+                .append("」图谱风险评分：").append(fmt(vo.getTotalScore()))
+                .append("（风险等级：").append(vo.getRiskLevel()).append("）\n")
+                .append("- HHI 供应集中度风险（权重 ").append(pct(vo.getHhiWeight())).append("）：")
+                .append(fmt(vo.getHhiScore())).append('\n')
+                .append("- graphPageRank 关系中心度风险（权重 ").append(pct(vo.getPageRankWeight())).append("）：")
+                .append(fmt(vo.getPageRankScore())).append('\n')
+                .append("- LLM 定性风险（权重 ").append(pct(vo.getLlmWeight())).append("）：")
+                .append(fmt(vo.getLlmScore()));
+        if (Boolean.TRUE.equals(vo.getLlmFallback())) {
+            sb.append("（规则兜底，LLM 异步预热中）");
+        }
+        sb.append('\n')
+                .append("说明：totalScore 范围 0~1，越高风险越高；供应商质量分（越高越好）为 ")
+                .append(fmt(vo.getSupplierScore()))
+                .append("；本次读取来源：").append(vo.getCacheSource());
+        return sb.toString();
+    }
     @Tool(description = "对多个供应商一次性批量综合评分并按总分降序对比，适合“多个供应商评分对比/排名”类问题；传入供应商ID列表")
     public String compareSuppliers(@ToolParam(description = "供应商ID列表") List<Long> supplierIds) {
         if (supplierIds == null || supplierIds.isEmpty()) {

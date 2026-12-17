@@ -284,10 +284,10 @@ watch(showForm, (val) => {
           </p>
         </div>
         <div class="toolbar">
-          <button type="button" class="btn" :disabled="loading" @click="loadAll">
+          <button type="button" class="btn secondary" :disabled="loading" @click="loadAll">
             刷新
           </button>
-          <button type="button" class="btn secondary" @click="openCreate">
+          <button type="button" class="btn" @click="openCreate">
             新建订单
           </button>
         </div>

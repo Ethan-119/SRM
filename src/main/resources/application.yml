@@ -42,10 +42,39 @@ srm:
   agent:
     # Redis 短期记忆窗口（最近 N 条消息），长期记忆在 PG srm_agent_message 表
     history-window: ${AGENT_HISTORY_WINDOW:20}
+  graph-score:
+    # 供应商图谱风险评分：HHI 0.5 + graphPageRank 0.3 + LLM 0.2（0~1，越高风险越高）
+    hhi-weight: 0.5
+    page-rank-weight: 0.3
+    llm-weight: 0.2
+    # 最终评分物化 TTL（秒）
+    ttl-seconds: 180
+    # 全图 PageRank 缓存与定时刷新
+    page-rank-cache-seconds: 180
+    page-rank-refresh-ms: 180000
+    page-rank-initial-delay-ms: 5000
+    page-rank-iterations: 20
+    page-rank-damping: 0.85
+    # LLM 风险分异步计算并缓存，不阻塞查询热路径
+    llm-enabled: true
+    llm-cache-seconds: 1800
+    llm-fallback-cache-seconds: 60
   neo4j:
     # 启动时是否灌入图谱种子数据（SUPPLIES 供应关系，HHI 集中度分析依赖；一次性、幂等；默认关闭）
     # 首次部署可临时置 true，跑完改回 false
     seed-on-startup: ${NEO4J_SEED_ON_STARTUP:false}
+    # 启动时全量同步业务库到 Neo4j（首次部署/图谱重建时可设 true）
+    sync-on-startup: ${NEO4J_SYNC_ON_STARTUP:false}
+    # 增量同步失败重试队列：每 30 秒扫一次，指数退避
+    retry-interval-ms: 30000
+    retry-initial-delay-ms: 15000
+    # 定时对账：每 10 分钟对比 PG 与 Neo4j 的 ID 集合，有差异触发全量同步
+    reconcile-interval-ms: 600000
+    reconcile-initial-delay-ms: 60000
+    reconcile-delete-stale: true
+    # Neo4j 健康检查：断开后恢复时触发一次全量同步补偿
+    health-check-interval-ms: 30000
+    health-check-initial-delay-ms: 15000
   rag:
     # 启动时是否把演示文档向量化灌入 pgvector（一次性灌库，幂等；默认关闭）
     ingest-on-startup: ${RAG_INGEST_ON_STARTUP:false}
@@ -63,3 +92,22 @@ springdoc:
     path: /swagger-ui.html
   api-docs:
     path: /v3/api-docs
+
+# Sa-Token 权限认证（登录态持久化到 Redisson，替代 JWT）
+sa-token:
+  # token 名称（从请求头 Authorization 读取）
+  token-name: Authorization
+  # token 前缀：前端请求头为 Authorization: Bearer <token>
+  token-prefix: Bearer
+  token-style: uuid
+  # token 有效期（秒）：与旧 JWT 24 小时保持一致
+  timeout: 86400
+  # 单设备登录：新登录挤掉旧登录
+  is-concurrent: false
+  # 每次登录生成新 token
+  is-share: false
+  # 本项目通过 header 传 token，不读请求体 / Cookie
+  is-read-body: false
+  is-read-cookie: false
+  is-write-header: false
+

@@ -11,6 +11,11 @@ const showShell = computed(() => route.meta.requiresAuth === true)
 
 const displayName = ref('')
 const isAdmin = ref(false)
+const userInitial = computed(() => {
+  const name = (displayName.value || 'U').trim()
+  return name.slice(0, 1).toUpperCase()
+})
+
 watch(
   () => route.fullPath,
   () => {
@@ -31,8 +36,14 @@ async function logout() {
   <div class="app-root">
     <header v-if="showShell" class="app-nav">
       <div class="app-nav-inner">
-        <span class="app-nav-brand">SRM · 管理端</span>
-        <nav class="app-nav-links">
+        <RouterLink to="/supplier" class="app-nav-brand" aria-label="返回供应商列表">
+          <span class="app-nav-mark">SRM</span>
+          <span class="app-nav-brand-text">
+            <strong>SRM 管理端</strong>
+            <small>供应商关系管理</small>
+          </span>
+        </RouterLink>
+        <nav class="app-nav-links" aria-label="主导航">
           <RouterLink to="/supplier">供应商</RouterLink>
           <RouterLink to="/orders">采购订单</RouterLink>
           <RouterLink to="/agent">智能助手</RouterLink>
@@ -40,6 +51,7 @@ async function logout() {
           <RouterLink v-if="isAdmin" to="/knowledge">知识库</RouterLink>
         </nav>
         <div class="app-nav-user">
+          <span class="nav-user-avatar" aria-hidden="true">{{ userInitial }}</span>
           <span v-if="displayName" class="nav-user-name">{{ displayName }}</span>
           <button type="button" class="btn secondary btn-nav" @click="logout">
             退出登录

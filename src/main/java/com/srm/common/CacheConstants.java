@@ -33,12 +33,6 @@ public final class CacheConstants {
     /** 防重锁 — 5 秒 */
     public static final long LOCK_TTL_SECONDS = 5;
 
-    /** 登录 Token — 按 userId，用于单设备登录 */
-    public static final String LOGIN_TOKEN_KEY = "srm:token:";
-
-    /** Token 缓存 TTL — 与 JWT 过期时间一致 */
-    public static final long TOKEN_TTL_HOURS = 24;
-
     // ========== 缓存防护 ==========
 
     /** 空值缓存 TTL — 5 分钟，防缓存穿透 */
@@ -58,4 +52,23 @@ public final class CacheConstants {
 
     /** Agent 会话记忆分布式锁 — 按「用户 + 会话」粒度，串行化同一会话内的读改写 */
     public static final String LOCK_AGENT_HISTORY = "srm:lock:agent:history:";
+
+    // ========== 供应商图谱风险评分 ==========
+
+    /** 供应商图谱综合风险评分缓存 */
+    public static final String SUPPLIER_GRAPH_SCORE_KEY = "srm:graph:supplier-score:";
+
+    /** 供应商图谱综合风险评分互斥锁 */
+    public static final String LOCK_SUPPLIER_GRAPH_SCORE = "srm:lock:graph:supplier-score:";
+
+    /** 全图供应商 PageRank 缓存 */
+    public static final String GRAPH_PAGERANK_CACHE_KEY = "srm:graph:pagerank:supplier";
+
+    /** 全图供应商 PageRank 刷新锁 */
+    public static final String LOCK_GRAPH_PAGERANK = "srm:lock:graph:pagerank";
+
+    /** 供应商 LLM 风险分缓存 */
+    public static final String GRAPH_LLM_SCORE_KEY = "srm:graph:llm-score:";
+    /** Neo4j 增量同步失败重试队列（Redis Hash） */
+    public static final String NEO4J_SYNC_RETRY_KEY = "srm:neo4j:sync:retry";
 }

@@ -94,9 +94,9 @@ async function loadRisk() {
 // —— 图表配置 ——
 
 function hhiColor(hhi) {
-  if (hhi > 0.25) return '#d27486'
-  if (hhi > 0.15) return '#c6a15f'
-  return '#6fb58f'
+  if (hhi > 0.25) return '#d45d6e'
+  if (hhi > 0.15) return '#d49a2b'
+  return '#2f9e75'
 }
 
 const concentrationOption = computed(() => {
@@ -116,9 +116,9 @@ const concentrationOption = computed(() => {
           lineStyle: {
             width: 14,
             color: [
-              [0.15, '#6fb58f'],
-              [0.25, '#c6a15f'],
-              [1, '#d27486'],
+              [0.15, '#2f9e75'],
+              [0.25, '#d49a2b'],
+              [1, '#d45d6e'],
             ],
           },
         },
@@ -148,14 +148,14 @@ const scoreOption = computed(() => {
       indicator: dims.map((d) => ({ name: d.name, max: 100 })),
       radius: '62%',
       splitNumber: 4,
-      axisName: { color: '#94a3b8' },
-      splitLine: { lineStyle: { color: 'rgba(148,163,184,0.2)' } },
+      axisName: { color: '#62716b' },
+      splitLine: { lineStyle: { color: 'rgba(27,48,41,0.12)' } },
       splitArea: {
         areaStyle: {
-          color: ['rgba(122,162,209,0.02)', 'rgba(122,162,209,0.06)'],
+          color: ['rgba(15,118,110,0.03)', 'rgba(15,118,110,0.07)'],
         },
       },
-      axisLine: { lineStyle: { color: 'rgba(148,163,184,0.2)' } },
+      axisLine: { lineStyle: { color: 'rgba(27,48,41,0.12)' } },
     },
     series: [
       {
@@ -164,9 +164,9 @@ const scoreOption = computed(() => {
           {
             value: dims.map((d) => d.score),
             name: score.value.supplierName || '供应商',
-            areaStyle: { color: 'rgba(122,162,209,0.25)' },
-            lineStyle: { color: '#7aa2d1', width: 2 },
-            itemStyle: { color: '#7aa2d1' },
+            areaStyle: { color: 'rgba(15,118,110,0.16)' },
+            lineStyle: { color: '#0f766e', width: 2 },
+            itemStyle: { color: '#0f766e' },
           },
         ],
       },
@@ -178,9 +178,9 @@ const categoryOption = computed(() => {
   if (!profile.value || !profile.value.categoryCoverage) return {}
   return {
     backgroundColor: 'transparent',
-    color: ['#7aa2d1', '#8b9bb0', '#6fb58f', '#c6a15f', '#9aa4af', '#d27486'],
-    tooltip: { trigger: 'item' },
-    legend: { bottom: 0, textStyle: { color: '#94a3b8' } },
+    color: ['#0f766e', '#d97706', '#2f9e75', '#7c6f9a', '#c24155', '#4c8aa8'],
+    tooltip: { trigger: 'item', backgroundColor: '#ffffff', borderColor: 'rgba(27,48,41,0.12)', textStyle: { color: '#1d2b26' } },
+    legend: { bottom: 0, textStyle: { color: '#62716b' } },
     series: [
       {
         type: 'pie',
@@ -190,8 +190,8 @@ const categoryOption = computed(() => {
           name: c.material,
           value: c.count,
         })),
-        label: { color: '#94a3b8' },
-        itemStyle: { borderColor: '#101318', borderWidth: 2 },
+        label: { color: '#62716b' },
+        itemStyle: { borderColor: '#ffffff', borderWidth: 2 },
       },
     ],
   }
@@ -202,31 +202,31 @@ const bargainingOption = computed(() => {
   const b = profile.value.bargaining
   return {
     backgroundColor: 'transparent',
-    tooltip: { trigger: 'axis' },
-    legend: { top: 0, textStyle: { color: '#94a3b8' } },
+    tooltip: { trigger: 'axis', backgroundColor: '#ffffff', borderColor: 'rgba(27,48,41,0.12)', textStyle: { color: '#1d2b26' } },
+    legend: { top: 0, textStyle: { color: '#62716b' } },
     grid: { left: 50, right: 20, top: 36, bottom: 40 },
     xAxis: {
       type: 'category',
       data: b.map((x) => x.materialName),
-      axisLabel: { color: '#94a3b8', interval: 0 },
+      axisLabel: { color: '#62716b', interval: 0 },
     },
     yAxis: {
       type: 'value',
-      axisLabel: { color: '#94a3b8' },
-      splitLine: { lineStyle: { color: 'rgba(148,163,184,0.15)' } },
+      axisLabel: { color: '#62716b' },
+      splitLine: { lineStyle: { color: 'rgba(27,48,41,0.10)' } },
     },
     series: [
       {
         name: '我的采购价',
         type: 'bar',
         data: b.map((x) => x.myPrice),
-        itemStyle: { color: '#7aa2d1', borderRadius: [4, 4, 0, 0] },
+        itemStyle: { color: '#0f766e', borderRadius: [4, 4, 0, 0] },
       },
       {
         name: '市场均价',
         type: 'bar',
         data: b.map((x) => x.marketPrice),
-        itemStyle: { color: '#8b9bb0', borderRadius: [4, 4, 0, 0] },
+        itemStyle: { color: '#d97706', borderRadius: [4, 4, 0, 0] },
       },
     ],
   }
@@ -413,10 +413,19 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.analytics > .panel:first-child {
+  margin-bottom: 1.25rem;
+  background: linear-gradient(135deg, #ffffff 0%, #f1f8f5 100%);
+}
+
+.analytics > .panel:first-child .panel-head {
+  margin-bottom: 0;
+}
+
 .grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 1rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
 }
 
 .card.wide {
@@ -424,22 +433,22 @@ onMounted(() => {
 }
 
 .chart-block {
-  margin-top: 0.5rem;
+  margin-top: 0.35rem;
 }
 
 .chart-meta {
   display: flex;
-  gap: 0.6rem;
+  gap: 0.65rem;
   flex-wrap: wrap;
   justify-content: center;
 }
 
 .stat-chip {
-  padding: 0.35rem 0.8rem;
+  padding: 0.42rem 0.85rem;
   border-radius: 999px;
   font-size: 0.82rem;
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--surface-muted);
   border: 1px solid var(--card-border);
 }
 
@@ -449,20 +458,21 @@ onMounted(() => {
 
 .score-total {
   text-align: center;
-  font-size: 1rem;
+  font-size: 0.9rem;
   color: var(--muted);
-  margin-bottom: 0.25rem;
+  margin-bottom: 0.3rem;
 }
 
 .score-total b {
-  font-size: 1.6rem;
-  color: var(--text);
+  font-size: 1.75rem;
+  color: var(--accent-strong);
+  letter-spacing: -0.03em;
 }
 
 .profile-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 1rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
 }
 
 .profile-grid .chart-block h2 {
@@ -471,7 +481,7 @@ onMounted(() => {
   color: var(--muted);
 }
 
-@media (max-width: 800px) {
+@media (max-width: 900px) {
   .grid,
   .profile-grid {
     grid-template-columns: 1fr;

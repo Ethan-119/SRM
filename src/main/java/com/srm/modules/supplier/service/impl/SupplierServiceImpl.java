@@ -5,30 +5,43 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.srm.common.CacheConstants;
+import com.srm.modules.graph.service.Neo4jSyncRetryService;
+import com.srm.modules.graph.service.SupplierGraphSyncPublisher;
+import com.srm.modules.graph.service.Neo4jSyncService;
 import com.srm.modules.supplier.dto.SupplierPageDTO;
 import com.srm.modules.supplier.entity.Supplier;
 import com.srm.modules.supplier.mapper.SupplierMapper;
 import com.srm.modules.supplier.service.SupplierService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.Serializable;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 /**
  * 供应商 Service — 缓存防护：穿透（空值缓存）、击穿（互斥锁）、雪崩（TTL随机化）
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> implements SupplierService {
 
     private final StringRedisTemplate stringRedisTemplate;
     private final RedissonClient redissonClient;
+    private final Neo4jSyncService neo4jSyncService;
+    private final Neo4jSyncRetryService neo4jSyncRetryService;
+    private final SupplierGraphSyncPublisher supplierGraphSyncPublisher;
 
     private static final Random TTL_RANDOM = new Random();
 
@@ -108,14 +121,43 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
     @Override
     public boolean save(Supplier entity) {
         boolean ok = super.save(entity);
-        if (ok && entity.getId() != null && isActive(entity.getStatus())) {
-            String key = CacheConstants.SUPPLIER_INFO_KEY + entity.getId();
-            long ttl = CacheConstants.SUPPLIER_TTL_HOURS * 3600;
-            ttl += TTL_RANDOM.nextInt(CacheConstants.TTL_JITTER_MAX_SECONDS);
-            stringRedisTemplate.opsForValue().set(
-                    key, JSONUtil.toJsonStr(entity), Duration.ofSeconds(ttl));
+        if (ok) {
+            List<Long> ids = entity.getId() == null ? List.of() : List.of(entity.getId());
+            // 单条新增：PG 写入成功后只发送新增供应商 ID，由 MQ 消费者增量写 Neo4j
+            afterCommit(() -> {
+                cacheActiveSupplier(entity);
+                if (!ids.isEmpty()) {
+                    supplierGraphSyncPublisher.publishUpsert(ids);
+                }
+            });
         }
         return ok;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public int batchCreate(List<Supplier> suppliers) {
+        if (suppliers == null || suppliers.isEmpty()) {
+            return 0;
+        }
+        boolean ok = super.saveBatch(suppliers);
+        if (!ok) {
+            return 0;
+        }
+        List<Long> ids = new ArrayList<>();
+        for (Supplier supplier : suppliers) {
+            if (supplier != null && supplier.getId() != null) {
+                ids.add(supplier.getId());
+            }
+        }
+        // 批量新增：PG 一次事务批量写入完成后，只发送本次新增的 ID 列表
+        // 消费者按 ID 增量 MERGE 到 Neo4j，不触发全量同步，也不把 PG 写入放到 MQ
+        afterCommit(() -> {
+            if (!ids.isEmpty()) {
+                supplierGraphSyncPublisher.publishUpsert(ids);
+            }
+        });
+        return ids.size();
     }
 
     @Override
@@ -123,6 +165,8 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
         boolean ok = super.updateById(entity);
         if (ok) {
             deleteCache(entity.getId());
+            // 状态、地区、资质等级等字段变更后同步图谱
+            syncSupplierSafely(entity.getId());
         }
         return ok;
     }
@@ -132,6 +176,7 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
         boolean ok = super.removeById(id);
         if (ok) {
             deleteCache(id);
+            deleteSupplierSafely(asLong(id));
         }
         return ok;
     }
@@ -142,16 +187,25 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
     private Supplier queryDbAndCache(Serializable id, String key) {
         Supplier supplier = super.getById(id);
         if (supplier != null && isActive(supplier.getStatus())) {
-            long ttl = CacheConstants.SUPPLIER_TTL_HOURS * 3600;
-            ttl += TTL_RANDOM.nextInt(CacheConstants.TTL_JITTER_MAX_SECONDS);
-            stringRedisTemplate.opsForValue().set(
-                    key, JSONUtil.toJsonStr(supplier), Duration.ofSeconds(ttl));
+            cacheActiveSupplier(supplier);
         } else {
             // 空值缓存，防穿透
             stringRedisTemplate.opsForValue().set(
                     key, "", Duration.ofMinutes(CacheConstants.NULL_CACHE_TTL_MINUTES));
         }
         return supplier;
+    }
+
+    /** 有效供应商写入详情缓存；非有效状态不写详情缓存（走空值缓存由回源逻辑处理）。 */
+    private void cacheActiveSupplier(Supplier supplier) {
+        if (supplier == null || supplier.getId() == null || !isActive(supplier.getStatus())) {
+            return;
+        }
+        String key = CacheConstants.SUPPLIER_INFO_KEY + supplier.getId();
+        long ttl = CacheConstants.SUPPLIER_TTL_HOURS * 3600;
+        ttl += TTL_RANDOM.nextInt(CacheConstants.TTL_JITTER_MAX_SECONDS);
+        stringRedisTemplate.opsForValue().set(
+                key, JSONUtil.toJsonStr(supplier), Duration.ofSeconds(ttl));
     }
 
     /** 状态: 2-已准入 3-合作中 */
@@ -161,5 +215,58 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
 
     private void deleteCache(Serializable id) {
         stringRedisTemplate.delete(CacheConstants.SUPPLIER_INFO_KEY + id);
+    }
+
+    /** 增量同步失败不阻断 PG 主流程，可稍后调用 /api/graph/sync 做全量补偿。 */
+    private void syncSupplierSafely(Long supplierId) {
+        if (supplierId == null) {
+            return;
+        }
+        try {
+            neo4jSyncService.syncSupplier(supplierId);
+        } catch (Exception e) {
+            log.warn("同步供应商到 Neo4j 失败 supplierId={}，已写入重试队列: {}", supplierId, e.getMessage());
+            neo4jSyncRetryService.enqueueSupplierUpsert(supplierId, e.getMessage());
+        }
+    }
+
+    private void deleteSupplierSafely(Long supplierId) {
+        if (supplierId == null) {
+            return;
+        }
+        try {
+            neo4jSyncService.deleteSupplier(supplierId);
+        } catch (Exception e) {
+            log.warn("从 Neo4j 删除供应商失败 supplierId={}，已写入重试队列: {}", supplierId, e.getMessage());
+            neo4jSyncRetryService.enqueueSupplierDelete(supplierId, e.getMessage());
+        }
+    }
+
+    /** 有事务时在提交后执行，避免消费者在 PG 事务提交前抢到消息读不到新数据。 */
+    private void afterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
+    }
+
+    private Long asLong(Serializable id) {
+        if (id == null) {
+            return null;
+        }
+        if (id instanceof Number n) {
+            return n.longValue();
+        }
+        try {
+            return Long.valueOf(id.toString());
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }

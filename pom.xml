@@ -23,7 +23,7 @@
         <redisson.version>3.45.0</redisson.version>
         <hutool.version>5.8.35</hutool.version>
         <knife4j.version>4.5.0</knife4j.version>
-        <jjwt.version>0.12.6</jjwt.version>
+        <sa-token.version>1.46.0</sa-token.version>
         <spring-ai.version>1.0.0</spring-ai.version>
         <neo4j-driver.version>5.24.0</neo4j-driver.version>
     </properties>
@@ -150,23 +150,16 @@
             <version>0.10.2</version>
         </dependency>
 
-        <!-- JWT -->
+        <!-- Sa-Token 权限认证（登录态持久化到 Redisson，替代 JWT） -->
         <dependency>
-            <groupId>io.jsonwebtoken</groupId>
-            <artifactId>jjwt-api</artifactId>
-            <version>${jjwt.version}</version>
+            <groupId>cn.dev33</groupId>
+            <artifactId>sa-token-spring-boot3-starter</artifactId>
+            <version>${sa-token.version}</version>
         </dependency>
         <dependency>
-            <groupId>io.jsonwebtoken</groupId>
-            <artifactId>jjwt-impl</artifactId>
-            <version>${jjwt.version}</version>
-            <scope>runtime</scope>
-        </dependency>
-        <dependency>
-            <groupId>io.jsonwebtoken</groupId>
-            <artifactId>jjwt-jackson</artifactId>
-            <version>${jjwt.version}</version>
-            <scope>runtime</scope>
+            <groupId>cn.dev33</groupId>
+            <artifactId>sa-token-redisson</artifactId>
+            <version>${sa-token.version}</version>
         </dependency>
 
         <!-- Test -->

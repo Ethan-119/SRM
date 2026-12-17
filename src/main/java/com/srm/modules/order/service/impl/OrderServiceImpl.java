@@ -7,6 +7,8 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.srm.common.CacheConstants;
 import com.srm.common.exception.BusinessException;
 import com.srm.common.util.UserContext;
+import com.srm.modules.graph.service.Neo4jSyncRetryService;
+import com.srm.modules.graph.service.Neo4jSyncService;
 import com.srm.modules.order.dto.OrderPageDTO;
 import com.srm.modules.order.entity.Order;
 import com.srm.modules.order.mapper.OrderMapper;
@@ -35,6 +37,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
     private final RedissonClient redissonClient;
     private final StringRedisTemplate stringRedisTemplate;
+    private final Neo4jSyncService neo4jSyncService;
+    private final Neo4jSyncRetryService neo4jSyncRetryService;
 
     private static final Random TTL_RANDOM = new Random();
 
@@ -60,7 +64,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     public boolean save(Order entity) {
         Long userId = UserContext.getUserId();
         if (userId == null) {
-            return super.save(entity);
+            boolean ok = super.save(entity);
+            if (ok) {
+                cacheStatus(entity);
+                syncOrderSafely(entity.getId());
+            }
+            return ok;
         }
 
         String lockKey = CacheConstants.LOCK_ORDER_CREATE + userId;
@@ -76,6 +85,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             boolean ok = super.save(entity);
             if (ok) {
                 cacheStatus(entity);
+                // PG 写入成功后增量同步订单节点与物料/供应商/采购员关系
+                syncOrderSafely(entity.getId());
             }
             return ok;
 
@@ -93,23 +104,85 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
     @Override
     public boolean updateById(Order entity) {
+        Order before = entity.getId() == null ? null : super.getById(entity.getId());
         boolean ok = super.updateById(entity);
         if (ok) {
             cacheStatus(entity);
+            syncOrderAfterUpdateSafely(entity.getId(), before);
         }
         return ok;
     }
 
     @Override
     public boolean removeById(Serializable id) {
+        Order before = super.getById(id);
         boolean ok = super.removeById(id);
         if (ok) {
             stringRedisTemplate.delete(CacheConstants.ORDER_STATUS_KEY + id);
+            deleteOrderFromGraphSafely(before);
         }
         return ok;
     }
 
     // ==================== 辅助 ====================
+
+    /** 增量同步失败不阻断 PG 主流程，可稍后调用 /api/graph/sync 做全量补偿。 */
+    private void syncOrderSafely(Long orderId) {
+        if (orderId == null) {
+            return;
+        }
+        try {
+            neo4jSyncService.syncOrder(orderId);
+        } catch (Exception e) {
+            log.warn("同步订单到 Neo4j 失败 orderId={}，已写入重试队列: {}", orderId, e.getMessage());
+            neo4jSyncRetryService.enqueueOrderUpsert(orderId, e.getMessage());
+        }
+    }
+
+    private void syncOrderAfterUpdateSafely(Long orderId, Order before) {
+        if (orderId == null) {
+            return;
+        }
+
+        Order after = null;
+        try {
+            after = super.getById(orderId);
+        } catch (Exception e) {
+            log.warn("重读更新后的订单失败 orderId={}: {}", orderId, e.getMessage());
+        }
+
+        if (before != null && after != null && before.getOrderNo() != null
+                && !before.getOrderNo().equals(after.getOrderNo())) {
+            // 订单号变更时删除旧图谱节点，避免留下孤立 PurchaseOrder
+            try {
+                neo4jSyncService.deleteOrderByOrderNo(before.getOrderNo());
+            } catch (Exception e) {
+                log.warn("删除旧订单图谱节点失败 orderNo={}，已写入重试队列: {}",
+                        before.getOrderNo(), e.getMessage());
+                neo4jSyncRetryService.enqueueOrderDelete(before.getOrderNo(), e.getMessage());
+            }
+        }
+
+        try {
+            neo4jSyncService.syncOrder(orderId);
+        } catch (Exception e) {
+            log.warn("更新订单图谱失败 orderId={}，已写入重试队列: {}", orderId, e.getMessage());
+            neo4jSyncRetryService.enqueueOrderUpsert(orderId, e.getMessage());
+        }
+    }
+
+    private void deleteOrderFromGraphSafely(Order order) {
+        if (order == null || order.getOrderNo() == null || order.getOrderNo().isBlank()) {
+            return;
+        }
+        try {
+            neo4jSyncService.deleteOrderByOrderNo(order.getOrderNo());
+        } catch (Exception e) {
+            log.warn("从 Neo4j 删除订单失败 orderNo={}，已写入重试队列: {}",
+                    order.getOrderNo(), e.getMessage());
+            neo4jSyncRetryService.enqueueOrderDelete(order.getOrderNo(), e.getMessage());
+        }
+    }
 
     private void cacheStatus(Order order) {
         if (order.getId() == null) {

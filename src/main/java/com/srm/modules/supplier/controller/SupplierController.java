@@ -68,6 +68,21 @@ public class SupplierController {
         return Result.ok();
     }
 
+    @Operation(summary = "批量新增供应商（PG 批量写入，MQ 增量同步 Neo4j）")
+    @PostMapping("/batch")
+    public Result<Integer> saveBatch(@Valid @RequestBody List<@Valid SupplierDTO> dtos) {
+        if (dtos == null || dtos.isEmpty()) {
+            return Result.ok(0);
+        }
+        List<Supplier> suppliers = new ArrayList<>();
+        for (SupplierDTO dto : dtos) {
+            Supplier supplier = new Supplier();
+            BeanUtils.copyProperties(dto, supplier);
+            suppliers.add(supplier);
+        }
+        return Result.ok(supplierService.batchCreate(suppliers));
+    }
+
     @Operation(summary = "更新供应商")
     @PutMapping("/{id}")
     public Result<Void> update(@PathVariable Long id, @Valid @RequestBody SupplierDTO dto) {

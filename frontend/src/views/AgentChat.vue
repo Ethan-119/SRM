@@ -256,7 +256,7 @@ function buildChartOption(spec) {
             startAngle: 210,
             endAngle: -30,
             radius: '95%',
-            axisLine: { lineStyle: { width: 14, color: [[1, '#7aa2d1']] } },
+            axisLine: { lineStyle: { width: 14, color: [[1, '#0f766e']] } },
             pointer: { show: false },
             axisTick: { show: false },
             splitLine: { show: false },
@@ -264,7 +264,7 @@ function buildChartOption(spec) {
             detail: {
               valueAnimation: true,
               fontSize: 28,
-              color: '#e2e8f0',
+              color: '#1d2b26',
               formatter: (x) => (max <= 1 ? (x * 100).toFixed(1) + '%' : x.toFixed(0)),
               offsetCenter: [0, '0%'],
             },
@@ -281,10 +281,10 @@ function buildChartOption(spec) {
           indicator: indicators,
           radius: '62%',
           splitNumber: 4,
-          axisName: { color: '#94a3b8' },
-          splitLine: { lineStyle: { color: 'rgba(148,163,184,0.2)' } },
-          splitArea: { areaStyle: { color: ['rgba(122,162,209,0.02)', 'rgba(122,162,209,0.06)'] } },
-          axisLine: { lineStyle: { color: 'rgba(148,163,184,0.2)' } },
+          axisName: { color: '#62716b' },
+          splitLine: { lineStyle: { color: 'rgba(27,48,41,0.12)' } },
+          splitArea: { areaStyle: { color: ['rgba(15,118,110,0.03)', 'rgba(15,118,110,0.07)'] } },
+          axisLine: { lineStyle: { color: 'rgba(27,48,41,0.12)' } },
         },
         series: [
           {
@@ -292,16 +292,16 @@ function buildChartOption(spec) {
             data: (spec.series || []).map((s) => ({
               value: s.values || [],
               name: s.name || '',
-              areaStyle: { color: 'rgba(122,162,209,0.25)' },
-              lineStyle: { color: '#7aa2d1', width: 2 },
-              itemStyle: { color: '#7aa2d1' },
+              areaStyle: { color: 'rgba(15,118,110,0.16)' },
+              lineStyle: { color: '#0f766e', width: 2 },
+              itemStyle: { color: '#0f766e' },
             })),
           },
         ],
       }
     }
     case 'bar': {
-      const palette = ['#7aa2d1', '#8b9bb0', '#6fb58f', '#c6a15f', '#d27486']
+      const palette = ['#0f766e', '#d97706', '#2f9e75', '#7c6f9a', '#c24155']
       const cats = spec.categories || []
       // 分类多或名称长时旋转 X 轴标签，避免文字重叠
       const maxLen = cats.reduce((m, c) => Math.max(m, String(c ?? '').length), 0)
@@ -309,18 +309,18 @@ function buildChartOption(spec) {
       const rotate = crowded ? 30 : 0
       return {
         backgroundColor: 'transparent',
-        tooltip: { trigger: 'axis' },
-        legend: { top: 0, textStyle: { color: '#94a3b8' } },
+        tooltip: { trigger: 'axis', backgroundColor: '#ffffff', borderColor: 'rgba(27,48,41,0.12)', textStyle: { color: '#1d2b26' } },
+        legend: { top: 0, textStyle: { color: '#62716b' } },
         grid: { left: 50, right: 20, top: 36, bottom: crowded ? 68 : 40 },
         xAxis: {
           type: 'category',
           data: cats,
-          axisLabel: { color: '#94a3b8', interval: 0, rotate },
+          axisLabel: { color: '#62716b', interval: 0, rotate },
         },
         yAxis: {
           type: 'value',
-          axisLabel: { color: '#94a3b8' },
-          splitLine: { lineStyle: { color: 'rgba(148,163,184,0.15)' } },
+          axisLabel: { color: '#62716b' },
+          splitLine: { lineStyle: { color: 'rgba(27,48,41,0.10)' } },
         },
         series: (spec.series || []).map((s, i) => ({
           name: s.name,
@@ -333,9 +333,9 @@ function buildChartOption(spec) {
     case 'pie': {
       return {
         backgroundColor: 'transparent',
-        tooltip: { trigger: 'item' },
+        tooltip: { trigger: 'item', backgroundColor: '#ffffff', borderColor: 'rgba(27,48,41,0.12)', textStyle: { color: '#1d2b26' } },
         // 名称统一走底部图例（可滚动），扇区外不再放标签，避免分类多时标签互相重叠
-        legend: { bottom: 0, type: 'scroll', textStyle: { color: '#94a3b8' } },
+        legend: { bottom: 0, type: 'scroll', textStyle: { color: '#62716b' } },
         series: [
           {
             type: 'pie',
@@ -343,8 +343,8 @@ function buildChartOption(spec) {
             center: ['50%', '40%'],
             data: (spec.data || []).map((d) => ({ name: d.name, value: d.value })),
             label: { show: false },
-            emphasis: { label: { show: true, color: '#e2e8f0', formatter: '{b}: {c}' } },
-            itemStyle: { borderColor: '#101318', borderWidth: 2 },
+            emphasis: { label: { show: true, color: '#1d2b26', formatter: '{b}: {c}' } },
+            itemStyle: { borderColor: '#ffffff', borderWidth: 2 },
           },
         ],
       }
@@ -476,98 +476,115 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .agent-page {
-  max-width: 1200px;
+  max-width: 1240px;
 }
 
 .agent-layout {
   display: flex;
-  gap: 1rem;
-  height: calc(100vh - 100px);
+  gap: 1.1rem;
+  height: calc(100vh - 138px);
   min-height: 560px;
 }
 
 /* ---- 侧边栏 ---- */
 .agent-sidebar {
-  width: 240px;
+  width: 256px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   border-radius: var(--radius);
   border: 1px solid var(--card-border);
-  background: linear-gradient(180deg, rgba(255,255,255,0.04) 0%, rgba(15,23,42,0.5) 100%);
-  box-shadow: var(--shadow);
-  backdrop-filter: blur(14px);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
 
 .sidebar-head {
-  padding: 0.85rem 1rem;
+  padding: 1rem 1rem 0.9rem;
   border-bottom: 1px solid var(--card-border);
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.65rem;
 }
+
 .sidebar-head h2 {
   margin: 0;
-  font-size: 0.85rem;
+  font-size: 0.76rem;
   color: var(--muted);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
 }
+
 .sidebar-head .btn {
-  padding: 0.35rem 0.75rem;
-  font-size: 0.8rem;
   width: 100%;
+  padding: 0.48rem 0.75rem;
+  font-size: 0.82rem;
 }
 
 .session-list {
   flex: 1;
   overflow-y: auto;
-  padding: 0.5rem 0;
+  padding: 0.45rem 0;
 }
 
 .session-empty {
-  padding: 1rem;
+  padding: 1.1rem 1rem;
   font-size: 0.8rem;
-  color: var(--dim);
+  color: var(--muted);
   text-align: center;
+  line-height: 1.7;
 }
 
 .session-item {
   display: flex;
   align-items: center;
-  padding: 0.55rem 1rem;
+  gap: 0.35rem;
+  padding: 0.64rem 1rem;
   cursor: pointer;
   font-size: 0.82rem;
   color: var(--muted);
   border-left: 3px solid transparent;
-  transition: background 0.12s, color 0.12s;
+  transition: background 0.14s ease, color 0.14s ease;
 }
-.session-item:hover { background: rgba(255,255,255,0.04); color: var(--text); }
-.session-item.active {
+
+.session-item:hover {
+  background: var(--surface-muted);
   color: var(--text);
-  border-left-color: var(--accent);
-  background: rgba(122,162,209,0.08);
 }
+
+.session-item.active {
+  color: var(--accent-strong);
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
 .session-label {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .session-delete {
   background: none;
   border: none;
   color: var(--dim);
   cursor: pointer;
   font-size: 1.1rem;
-  padding: 0 0.25rem;
+  padding: 0 0.2rem;
   opacity: 0;
-  transition: opacity 0.12s, color 0.12s;
+  transition: opacity 0.12s ease, color 0.12s ease;
   line-height: 1;
 }
-.session-item:hover .session-delete { opacity: 1; }
-.session-delete:hover { color: var(--danger); }
+
+.session-item:hover .session-delete {
+  opacity: 1;
+}
+
+.session-delete:hover {
+  color: var(--danger);
+}
 
 /* ---- 聊天面板 ---- */
 .agent-panel {
@@ -578,8 +595,9 @@ onBeforeUnmount(() => {
   padding: 0;
   overflow: hidden;
 }
+
 .agent-panel .panel-head {
-  padding: 0.85rem 1.2rem;
+  padding: 1rem 1.25rem;
   margin-bottom: 0;
   border-bottom: 1px solid var(--card-border);
 }
@@ -587,77 +605,93 @@ onBeforeUnmount(() => {
 .chat-body {
   flex: 1;
   overflow-y: auto;
-  padding: 1rem 1.2rem;
+  padding: 1.15rem 1.25rem;
+  background: #fcfdfc;
 }
 
 .chat-placeholder {
   text-align: center;
-  padding: 2.5rem 1rem;
+  padding: 2.6rem 1rem;
   color: var(--muted);
 }
-.chat-placeholder .placeholder-icon { font-size: 2.5rem; display: block; margin-bottom: 0.5rem; }
+
+.chat-placeholder .placeholder-icon {
+  font-size: 2.5rem;
+  display: block;
+  margin-bottom: 0.55rem;
+}
+
 .chat-placeholder ul {
   display: inline-block;
   text-align: left;
   margin-top: 0.75rem;
-  line-height: 1.9;
+  line-height: 1.95;
   font-size: 0.88rem;
 }
 
 .chat-msg {
   display: flex;
-  margin-bottom: 1rem;
+  margin-bottom: 1.05rem;
 }
-.chat-msg.user { justify-content: flex-end; }
+
+.chat-msg.user {
+  justify-content: flex-end;
+}
 
 .chat-msg-bubble {
-  max-width: 75%;
-  padding: 0.6rem 0.85rem;
-  border-radius: 10px;
+  max-width: 76%;
+  padding: 0.72rem 0.95rem;
+  border-radius: 14px;
   font-size: 0.9rem;
-  line-height: 1.6;
+  line-height: 1.65;
 }
+
 .chat-msg-role {
   display: block;
-  font-size: 0.72rem;
-  font-weight: 600;
-  margin-bottom: 0.2rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  margin-bottom: 0.24rem;
   color: var(--dim);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
 }
 
 .chat-msg.user .chat-msg-bubble {
-  background: rgba(122,162,209,0.15);
-  border: 1px solid rgba(122,162,209,0.25);
-  border-bottom-right-radius: 3px;
+  background: #e8f4f1;
+  border: 1px solid rgba(15, 118, 110, 0.16);
+  border-bottom-right-radius: 4px;
 }
+
 .chat-msg:not(.user) .chat-msg-bubble {
-  background: rgba(255,255,255,0.04);
+  background: var(--surface);
   border: 1px solid var(--card-border);
-  border-bottom-left-radius: 3px;
+  box-shadow: var(--shadow-sm);
+  border-bottom-left-radius: 4px;
 }
+
 .chat-msg.error .chat-msg-bubble {
   background: var(--danger-bg);
-  border-color: rgba(251,113,133,0.35);
-  color: #fecdd3;
+  border-color: #f3ccd3;
+  color: #9f2f40;
 }
 
 .chat-charts {
-  margin-top: 0.75rem;
+  margin-top: 0.8rem;
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
 }
+
 .chat-chart {
-  padding: 0.65rem 0.75rem;
-  border-radius: 10px;
-  background: rgba(0, 0, 0, 0.18);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 0.7rem 0.75rem;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--card-border);
 }
+
 .chat-chart-title {
   font-size: 0.8rem;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--muted);
   margin-bottom: 0.25rem;
 }
@@ -665,32 +699,52 @@ onBeforeUnmount(() => {
 .chat-input-bar {
   display: flex;
   gap: 0.6rem;
-  padding: 0.7rem 1rem;
+  padding: 0.85rem 1rem;
   border-top: 1px solid var(--card-border);
-  background: rgba(0,0,0,0.15);
+  background: #f9fbfa;
 }
+
 .chat-input-bar textarea {
   flex: 1;
-  border: 1px solid rgba(255,255,255,0.1);
-  border-radius: 10px;
-  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--card-border-strong);
+  border-radius: 11px;
+  padding: 0.58rem 0.75rem;
   font-size: 0.875rem;
   resize: none;
   font-family: inherit;
   color: var(--text);
-  background: rgba(2,6,23,0.55);
+  background: var(--surface);
   outline: none;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
+
 .chat-input-bar textarea:focus {
-  border-color: rgba(122,162,209,0.55);
-  box-shadow: 0 0 0 3px rgba(122,162,209,0.12);
+  border-color: rgba(15, 118, 110, 0.55);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.11);
 }
-.chat-input-bar .btn { align-self: flex-end; white-space: nowrap; }
+
+.chat-input-bar .btn {
+  align-self: flex-end;
+  white-space: nowrap;
+}
 
 @media (max-width: 700px) {
-  .agent-layout { flex-direction: column; height: auto; }
-  .agent-sidebar { width: 100%; max-height: 200px; }
-  .agent-panel { min-height: 420px; }
+  .agent-layout {
+    flex-direction: column;
+    height: auto;
+  }
+
+  .agent-sidebar {
+    width: 100%;
+    max-height: 220px;
+  }
+
+  .agent-panel {
+    min-height: 480px;
+  }
+
+  .chat-msg-bubble {
+    max-width: 88%;
+  }
 }
 </style>

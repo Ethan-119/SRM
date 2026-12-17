@@ -298,10 +298,10 @@ watch(showCert, (val) => {
           <p class="lead">管理供应商编码、联系人、资质与状态信息</p>
         </div>
         <div class="toolbar">
-          <button type="button" class="btn" :disabled="loading" @click="load">
+          <button type="button" class="btn secondary" :disabled="loading" @click="load">
             刷新
           </button>
-          <button type="button" class="btn secondary" @click="openCreate">
+          <button type="button" class="btn" @click="openCreate">
             新增供应商
           </button>
         </div>

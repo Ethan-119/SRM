@@ -1,8 +1,10 @@
 package com.srm.modules.graph.service;
 
 import com.srm.modules.graph.repository.GraphRepository;
+import com.srm.modules.graph.vo.SupplierGraphScoreVO;
 import com.srm.modules.graph.vo.SupplierScoreVO;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.neo4j.driver.Record;
 import org.springframework.stereotype.Service;
 
@@ -15,17 +17,22 @@ import java.util.Objects;
 /**
  * 4.4 供应商综合评分。
  *
- * <p>权重：价格 35% / 质量 25% / 交期 20% / 服务 10% / 风险 10%。</p>
+ * <p>权重：价格 35% / 质量 25% / 交期 20% / 服务 10% / 图谱风险 10%。</p>
  *
- * <p>性能：单条评分原本需要 6 次 Neo4j 往返；批量评分 {@link #scoreBatch(List)}
- * 将其压缩为 3 次批量查询（画像 / 供应统计 / 关联风险），与供应商数量无关，
- * 避免 N 个供应商产生 6N 次跨容器查询。</p>
+ * <p>风险维度不再单独计算轻量风险，而是复用 {@link SupplierGraphScoreService}：
+ * 图谱风险分 = HHI 50% + graphPageRank 30% + LLM 20%，范围 0~1，越高风险越高；
+ * 五维评分中换算为 0~100 的正向风险分：{@code (1 - 图谱风险分) * 100}。</p>
+ *
+ * <p>性能：画像和供应统计各 1 次批量查询；图谱风险评分走 3 分钟 Redis/节点物化缓存，
+ * 批量评分时不会重复执行 HHI、PageRank、LLM。</p>
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class SupplierScoreService {
 
     private final GraphRepository graphRepository;
+    private final SupplierGraphScoreService supplierGraphScoreService;
 
     /** 单供应商评分（兼容旧接口）。 */
     public SupplierScoreVO score(Long supplierId) {
@@ -50,7 +57,7 @@ public class SupplierScoreService {
 
         Map<Long, Profile> profiles = loadProfiles(ids);
         Map<Long, SupplyStats> stats = loadSupplyStats(ids);
-        Map<Long, Long> related = loadRelatedCount(ids);
+        Map<Long, SupplierGraphScoreVO> graphScores = loadGraphScores(ids);
 
         List<SupplierScoreVO> result = new ArrayList<>();
         for (Long id : supplierIds) {
@@ -62,7 +69,7 @@ public class SupplierScoreService {
                 continue; // 图谱中不存在该供应商
             }
             SupplyStats st = stats.get(id);
-            long rel = related.getOrDefault(id, 0L);
+            SupplierGraphScoreVO graphScore = graphScores.get(id);
 
             double priceScore = st == null || st.priceAdvantage == null
                     ? 50.0 : priceScore(st.priceAdvantage);
@@ -70,7 +77,11 @@ public class SupplierScoreService {
             double deliveryScore = st == null || st.avgLeadTime == null
                     ? 70.0 : deliveryScore(st.avgLeadTime);
             double serviceScore = 80.0; // 默认值，待接入服务反馈数据
-            double riskScore = riskScore(rel, p.riskTag);
+
+            // 图谱风险分 0~1，越高风险越高；五维里换算成 0~100 的正向分，越高越好
+            double graphRiskScore = graphScore == null || graphScore.getTotalScore() == null
+                    ? 0.5 : clamp(graphScore.getTotalScore(), 0, 1);
+            double riskScore = round((1.0 - graphRiskScore) * 100.0);
 
             double total = 0.35 * priceScore
                     + 0.25 * qualityScore
@@ -88,7 +99,7 @@ public class SupplierScoreService {
             dims.add(dim("质量分", 0.25, qualityScore, "信用等级代理：" + p.creditLevel));
             dims.add(dim("交期分", 0.20, deliveryScore, "平均交货周期（leadTime）"));
             dims.add(dim("服务分", 0.10, serviceScore, "默认值，待接入服务反馈数据"));
-            dims.add(dim("风险分", 0.10, riskScore, "图谱关联风险 + 地域风险"));
+            dims.add(dim("风险分", 0.10, riskScore, buildRiskReason(graphScore)));
             vo.setDimensions(dims);
             result.add(vo);
         }
@@ -97,21 +108,18 @@ public class SupplierScoreService {
 
     // ==================== 批量查询 ====================
 
-    /** 一次取回 name / creditLevel / region.riskTag。 */
+    /** 一次取回 name / creditLevel。 */
     private Map<Long, Profile> loadProfiles(List<Long> ids) {
         String cypher = """
                 UNWIND $ids AS id
                 MATCH (s:Supplier {id: id})
-                OPTIONAL MATCH (s)-[:LOCATED_IN]->(r:Region)
-                RETURN s.id AS id, s.name AS name,
-                       s.creditLevel AS creditLevel, r.riskTag AS riskTag
+                RETURN s.id AS id, s.name AS name, s.creditLevel AS creditLevel
                 """;
         Map<Long, Profile> map = new HashMap<>();
         for (Record r : graphRepository.query(cypher, Map.of("ids", ids))) {
             Profile p = new Profile();
             p.name = str(r, "name");
             p.creditLevel = str(r, "creditLevel");
-            p.riskTag = str(r, "riskTag");
             map.put(r.get("id").asLong(), p);
         }
         return map;
@@ -139,19 +147,18 @@ public class SupplierScoreService {
         return map;
     }
 
-    /** 一次取回所有供应商的关联供应商数量。 */
-    private Map<Long, Long> loadRelatedCount(List<Long> ids) {
-        String cypher = """
-                UNWIND $ids AS id
-                MATCH path = (s:Supplier {id: id})
-                  -[:SUBSIDIARY_OF|HAS_SHAREHOLDER|SHARES_EXECUTIVE_WITH*1..3]
-                  -(related:Supplier)
-                WHERE related <> s
-                RETURN s.id AS id, count(DISTINCT related) AS relatedCount
-                """;
-        Map<Long, Long> map = new HashMap<>();
-        for (Record r : graphRepository.query(cypher, Map.of("ids", ids))) {
-            map.put(r.get("id").asLong(), r.get("relatedCount").asLong());
+    /** 复用图谱风险评分（3 分钟物化缓存），单个供应商失败时降级为中性风险 0.5。 */
+    private Map<Long, SupplierGraphScoreVO> loadGraphScores(List<Long> ids) {
+        Map<Long, SupplierGraphScoreVO> map = new HashMap<>();
+        for (Long id : ids) {
+            try {
+                SupplierGraphScoreVO score = supplierGraphScoreService.getScore(id);
+                if (score != null) {
+                    map.put(id, score);
+                }
+            } catch (Exception e) {
+                log.warn("获取供应商图谱风险评分失败 supplierId={}: {}", id, e.getMessage());
+            }
         }
         return map;
     }
@@ -182,17 +189,15 @@ public class SupplierScoreService {
         return clamp(100 - avgLeadTime * 2, 0, 100);
     }
 
-    /** 风险分：关联供应商越多、地域风险越高，得分越低。 */
-    private double riskScore(long relatedCount, String regionRisk) {
-        double score = clamp(100 - relatedCount * 15, 0, 100);
-        if (regionRisk != null) {
-            score -= switch (regionRisk) {
-                case "高风险" -> 20;
-                case "关注" -> 10;
-                default -> 0;
-            };
+    private String buildRiskReason(SupplierGraphScoreVO graphScore) {
+        if (graphScore == null || graphScore.getTotalScore() == null) {
+            return "图谱风险评分不可用，按中性风险 0.5 处理";
         }
-        return clamp(score, 0, 100);
+        return "图谱风险分 " + round(graphScore.getTotalScore())
+                + "（HHI " + fmt(graphScore.getHhiScore())
+                + " / PageRank " + fmt(graphScore.getPageRankScore())
+                + " / LLM " + fmt(graphScore.getLlmScore())
+                + "），风险等级：" + graphScore.getRiskLevel();
     }
 
     // ==================== 工具方法 ====================
@@ -216,6 +221,10 @@ public class SupplierScoreService {
         return (v == null || v.isNull()) ? null : v.asNumber().doubleValue();
     }
 
+    private String fmt(Double v) {
+        return v == null ? "N/A" : String.format("%.2f", v);
+    }
+
     private static double clamp(double v, double min, double max) {
         return Math.max(min, Math.min(max, v));
     }
@@ -229,7 +238,6 @@ public class SupplierScoreService {
     private static final class Profile {
         String name;
         String creditLevel;
-        String riskTag;
     }
 
     private static final class SupplyStats {

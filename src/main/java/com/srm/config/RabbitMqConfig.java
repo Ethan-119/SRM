@@ -18,6 +18,9 @@ public class RabbitMqConfig {
     /** RAG 文档向量化队列 */
     public static final String RAG_DOCUMENT_QUEUE = "srm.rag.document.queue";
 
+    /** 供应商图谱增量同步队列（单条新增 / 批量新增成功后发送 supplierId 列表） */
+    public static final String SUPPLIER_GRAPH_SYNC_QUEUE = "srm.graph.supplier.sync.queue";
+
     @Bean
     public Queue ragEvalQueue() {
         return new Queue(RAG_EVAL_QUEUE, true);
@@ -26,6 +29,11 @@ public class RabbitMqConfig {
     @Bean
     public Queue ragDocumentQueue() {
         return new Queue(RAG_DOCUMENT_QUEUE, true);
+    }
+
+    @Bean
+    public Queue supplierGraphSyncQueue() {
+        return new Queue(SUPPLIER_GRAPH_SYNC_QUEUE, true);
     }
 
     /** JSON 消息转换器（发送端 + 监听端共用） */

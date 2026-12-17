@@ -16,8 +16,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -79,13 +82,71 @@ public class Neo4jSyncService {
         List<Supplier> suppliers = supplierMapper.selectList(null);
         Map<String, String> regionCodeMap = loadRegionCodeMap();
         for (Supplier s : suppliers) {
-            syncSupplier(s, regionCodeMap);
+            syncSupplierNode(s, regionCodeMap);
         }
         log.info("[Neo4jSync] 同步供应商 {} 家", suppliers.size());
         return suppliers.size();
     }
 
-    private void syncSupplier(Supplier s, Map<String, String> regionCodeMap) {
+    /**
+     * 增量同步单个供应商：PG 新增/更新供应商后立即调用。
+     * 重读 PG 全量字段，避免 Controller 只传变更字段时图谱写入不完整。
+     */
+    public void syncSupplier(Long supplierId) {
+        if (supplierId == null) {
+            return;
+        }
+        Supplier supplier = supplierMapper.selectById(supplierId);
+        if (supplier == null) {
+            deleteSupplier(supplierId);
+            return;
+        }
+        Map<String, String> regionCodeMap = (supplier.getRegion() == null || supplier.getRegion().isBlank())
+                ? Map.of() : loadRegionCodeMap();
+        syncSupplierNode(supplier, regionCodeMap);
+    }
+
+    /**
+     * 批量增量同步供应商：PG 用一次 selectBatchIds 查询、地区字典只查一次，
+     * 再逐个 MERGE Supplier 节点；适合批量新增 MQ 消息。
+     */
+    public void syncSuppliers(List<Long> supplierIds) {
+        if (supplierIds == null || supplierIds.isEmpty()) {
+            return;
+        }
+        List<Long> ids = supplierIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return;
+        }
+        List<Supplier> suppliers = supplierMapper.selectBatchIds(ids);
+        boolean hasRegion = suppliers.stream()
+                .anyMatch(s -> s.getRegion() != null && !s.getRegion().isBlank());
+        Map<String, String> regionCodeMap = hasRegion ? loadRegionCodeMap() : Map.of();
+        Set<Long> found = new HashSet<>();
+        for (Supplier supplier : suppliers) {
+            found.add(supplier.getId());
+            syncSupplierNode(supplier, regionCodeMap);
+        }
+        // 消息里有、PG 已不存在的供应商，按删除处理，避免重复入队
+        for (Long id : ids) {
+            if (!found.contains(id)) {
+                deleteSupplier(id);
+            }
+        }
+    }
+
+    /** 增量删除供应商节点及其所有图谱关系（Region/Material/Cert 等共享节点不删除）。 */
+    public void deleteSupplier(Long supplierId) {
+        if (supplierId == null) {
+            return;
+        }
+        graphRepository.write("""
+                MATCH (s:Supplier {id: $id})
+                DETACH DELETE s
+                """, Map.of("id", supplierId));
+    }
+
+    private void syncSupplierNode(Supplier s, Map<String, String> regionCodeMap) {
         graphRepository.write("""
                 MERGE (n:Supplier {id: $id})
                 SET n.name = $name, n.status = $status, n.statusCode = $statusCode,
@@ -97,6 +158,12 @@ public class Neo4jSyncService {
                 "statusCode", s.getStatus() == null ? 0 : s.getStatus(),
                 "creditLevel", CREDIT_MAP.getOrDefault(s.getQualificationLevel(), "A"),
                 "category", s.getMainCategory() == null ? "" : s.getMainCategory()));
+
+        // 先清理旧地域关系，避免供应商变更地区后图谱中残留多条 LOCATED_IN
+        graphRepository.write("""
+                MATCH (n:Supplier {id: $id})-[r:LOCATED_IN]->()
+                DELETE r
+                """, Map.of("id", s.getId()));
 
         // 地域归属（优先按字典 code 对齐 seed 的 Region，保证不产生重复节点）
         if (s.getRegion() == null || s.getRegion().isBlank()) {
@@ -161,13 +228,41 @@ public class Neo4jSyncService {
     public int syncOrders() {
         List<Order> orders = orderMapper.selectList(null);
         for (Order o : orders) {
-            syncOrder(o);
+            syncOrderNode(o);
         }
         log.info("[Neo4jSync] 同步采购订单 {} 条", orders.size());
         return orders.size();
     }
 
-    private void syncOrder(Order o) {
+    /** 增量同步单个订单：PG 新增/更新订单后立即调用。 */
+    public void syncOrder(Long orderId) {
+        if (orderId == null) {
+            return;
+        }
+        Order order = orderMapper.selectById(orderId);
+        if (order != null) {
+            syncOrderNode(order);
+        }
+    }
+
+    /** 增量删除订单节点及其关系（物料/供应商等共享节点不删除）。 */
+    public void deleteOrderByOrderNo(String orderNo) {
+        if (orderNo == null || orderNo.isBlank()) {
+            return;
+        }
+        graphRepository.write("""
+                MATCH (po:PurchaseOrder {orderNo: $orderNo})
+                DETACH DELETE po
+                """, Map.of("orderNo", orderNo));
+    }
+
+    private void syncOrderNode(Order o) {
+        // 先清理该订单旧关系，避免供应商 / 物料 / 采购员变更后残留旧关系
+        graphRepository.write("""
+                MATCH (po:PurchaseOrder {orderNo: $orderNo})-[r]-()
+                DELETE r
+                """, Map.of("orderNo", o.getOrderNo()));
+
         // 订单节点 + 物料节点
         graphRepository.write("""
                 MERGE (po:PurchaseOrder {orderNo: $orderNo})

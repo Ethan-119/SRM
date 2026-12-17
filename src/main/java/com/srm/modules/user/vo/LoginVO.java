@@ -5,7 +5,7 @@ import lombok.Data;
 @Data
 public class LoginVO {
 
-    /** JWT Token */
+    /** 登录 Token */
     private String token;
 
     /** 用户ID */
