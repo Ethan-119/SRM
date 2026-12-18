@@ -10,7 +10,7 @@
 
 - **AI 智能采购 Agent**：Spring AI 内嵌，`@Tool` 工具调用 + SSE 流式对话，PG/Redis 分层会话记忆。
 - **RAG 混合检索**：pgvector 向量召回 + Neo4j 结构化过滤，配套可量化评测体系（Recall/Precision/MRR/NDCG/忠实度，RabbitMQ 异步）。
-- **供应链知识图谱**：HHI 集中度、关联风险穿透、替代供应商、综合评分、采购员画像。
+- **供应链知识图谱**：HHI 集中度、关联风险穿透、替代供应商、综合风险评分（HHI + PageRank + LLM 定性）、采购员画像。
 - **资质自动续期工作流**：定时扫描 → 通知 → AI 审核 → PG 权威源 → 同步图谱。
 - **多级缓存**：Nginx 静态缓存 → Redis 业务缓存 → Redisson 分布式锁 → HikariCP 连接池。
 
@@ -24,7 +24,7 @@
 | 缓存/锁 | Redis 7 + Redisson |
 | 消息队列 | RabbitMQ |
 | AI | Spring AI 1.0（通义千问 DashScope） |
-| 安全 | JWT + BCrypt |
+| 安全 | Sa-Token + BCrypt |
 
 ## 核心功能
 
@@ -33,13 +33,13 @@
 - **AI 询比价助手**：供应商检索、历史价格、阶梯折扣、多供应商比价，SSE 流式输出。
 - **图谱智能分析**：供应链集中度、关联风险穿透、替代供应商发现、采购员画像。
 - **RAG 混合检索**：三层存储（PG 主数据 + pgvector 向量 + Neo4j 关系），配套评测体系。
-- **用户认证**：JWT 无状态认证 + BCrypt 加密 + 登录拦截器 + 前端路由守卫。
+- **用户认证**：Sa-Token 会话认证（登录态持久化到 Redis）+ BCrypt 加密 + 登录拦截器 + 前端路由守卫。
 
 ## 架构要点
 
 - **分层**：Controller → Service → Mapper；DTO/VO/Entity 分离。
 - **缓存**：Cache-Aside，先更 DB 再动缓存；字典 Hash / 供应商 String / 订单状态 String 三套策略。
-- **一致性**：PG 为业务权威源，Neo4j 由 `Neo4jSyncService` 同步（最终一致）。
+- **一致性**：PG 为业务权威源。供应商写 Neo4j 按生命周期分级——新增/批量新增（候选态）走 RabbitMQ 异步增量（最终一致、削峰）；状态/资质/地区/品类/名称等图谱字段变更走同步写入（强时效），联系人等普通字段不触发；定时对账 + 重试队列兜底。
 - **公共能力**：逻辑删除、雪花主键、审计字段自动填充、全表更新防护。
 
 ## 已知不足

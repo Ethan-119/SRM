@@ -2,6 +2,7 @@ package com.srm.modules.rag.eval;
 
 import com.srm.modules.rag.eval.model.EvalCase;
 import com.srm.modules.rag.eval.model.EvalReport;
+import com.srm.modules.rag.service.RagEvalService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;

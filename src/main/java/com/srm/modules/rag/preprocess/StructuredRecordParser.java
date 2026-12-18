@@ -1,4 +1,4 @@
-package com.srm.modules.rag.service;
+package com.srm.modules.rag.preprocess;
 
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;

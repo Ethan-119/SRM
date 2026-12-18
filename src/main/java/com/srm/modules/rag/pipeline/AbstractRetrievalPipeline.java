@@ -1,15 +1,15 @@
-package com.srm.modules.rag.service;
+package com.srm.modules.rag.pipeline;
 
 import com.srm.modules.graph.repository.GraphRepository;
+import com.srm.modules.rag.service.RagDocumentService;
+import com.srm.modules.rag.service.RerankService;
 import com.srm.modules.rag.vo.LayerHit;
 import com.srm.modules.rag.vo.RagRetrievalResult;
 import com.srm.modules.rag.vo.RetrievalTrace;
 import com.srm.modules.rag.vo.VectorDocument;
 import com.srm.modules.rag.vo.VectorHit;
-import lombok.RequiredArgsConstructor;
 import org.neo4j.driver.Record;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -20,42 +20,47 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 混合检索 RAG：向量检索（pgvector）+ 结构化过滤（Neo4j）+ 交叉编码器重排序（qwen3.7-text-rerank）。
+ * 混合检索管道模板（Template Method）。
  *
- * 流程：
- * 1. 向量检索 Top-N（语义召回，放大候选池供 rerank 精排）
- * 2. 提取文档中提到的供应商名称
- * 3. Neo4j 结构化过滤：剔除提到「不合规供应商」的文档（仅保留已准入/合作中且无过期资质）
- * 4. rerank 模型对候选精排，返回 Top-K
+ * <p>骨架固定为三层：向量召回 → Neo4j 合规过滤 → rerank 精排；
+ * 其中向量召回是所有模式都执行的「不变步骤」，图过滤与精排是两个「钩子步骤」，
+ * 由子类覆写 {@link #isGraphEnabled()} / {@link #isRerankEnabled()} 决定是否开启。</p>
+ *
+ * <p>真实实现（{@link #applyGraphFilter} / {@link #applyRerank}）放在基类共享，
+ * 因为「图过滤」被 FULL 与 NO_RERANK 共用、「精排」被 FULL 与 NO_GRAPH 共用，
+ * 下沉到子类会重复。分层 trace 的组装也统一收口在 {@link #execute}，子类不接触 trace。</p>
  */
-@Service
-@RequiredArgsConstructor
-public class HybridRagService {
+public abstract class AbstractRetrievalPipeline {
 
-    private final RagDocumentService ragDocumentService;
-    private final GraphRepository graphRepository;
-    private final RerankService rerankService;
-
-    /** 向量召回候选数：放大到 50，供 rerank 精排选择 */
     @Value("${srm.pgvector.top-k:50}")
-    private int vectorTopK;
+    protected int vectorTopK;
 
-    public List<VectorDocument> retrieve(String query, int topK) {
-        return retrieveTraced(query, topK, RetrieveMode.FULL).documents();
+    protected final RagDocumentService ragDocumentService;
+    protected final GraphRepository graphRepository;
+    protected final RerankService rerankService;
+
+    protected AbstractRetrievalPipeline(RagDocumentService ragDocumentService,
+                                        GraphRepository graphRepository,
+                                        RerankService rerankService) {
+        this.ragDocumentService = ragDocumentService;
+        this.graphRepository = graphRepository;
+        this.rerankService = rerankService;
+    }
+
+    /** 生产入口：只取最终 top-K 文档，不关心分层 trace。 */
+    public final List<VectorDocument> retrieve(String query, int topK) {
+        return execute(query, topK).documents();
     }
 
     /**
-     * 带分层 trace 的混合检索；{@code mode} 控制消融，供评测归因。
-     * <p>消融开关只影响三层中的后两层：Neo4j 合规过滤与 rerank 精排；
-     * 向量召回始终执行，作为后续两层的候选池（见 {@link RetrieveMode} 各模式定义）。</p>
-     * 返回最终 top-K 文档 + 各中间层原始输出与耗时。
+     * 评测入口（骨架）：按钩子开关跑完整链路，返回最终文档 + 分层 trace。
+     * 各层耗时与中间输出都在此统一记录，用于评测归因（定位错在哪一层）。
      */
-    public RagRetrievalResult retrieveTraced(String query, int topK, RetrieveMode mode) {
-        RetrieveMode m = mode == null ? RetrieveMode.FULL : mode;
+    public final RagRetrievalResult execute(String query, int topK) {
         RetrievalTrace trace = new RetrievalTrace();
         Map<String, Long> lat = new LinkedHashMap<>();
 
-        // 1. 向量检索 Top-N
+        // 1. 向量召回（不变步骤，所有模式都执行）
         long t0 = System.nanoTime();
         RagDocumentService.SearchResult searchResult = ragDocumentService.searchWithHits(query, vectorTopK);
         lat.put("vector", ms(t0));
@@ -67,40 +72,24 @@ public class HybridRagService {
             return new RagRetrievalResult(List.of(), trace);
         }
 
-        // 2. Neo4j 结构化硬过滤（剔除提到不合规供应商的文档；过滤后为空则回退全部）
+        // 2. Neo4j 合规过滤（钩子步骤）
         List<VectorDocument> compliant = candidates;
-        // 消融开关：NO_GRAPH / VECTOR_ONLY 跳过合规过滤，向量候选直接进入下一步
-        boolean doGraph = m != RetrieveMode.NO_GRAPH && m != RetrieveMode.VECTOR_ONLY;
-        if (doGraph) {
+        if (isGraphEnabled()) {
             long t1 = System.nanoTime();
-            Set<String> mentionedNames = extractMentionedSupplierNames(candidates);
-            List<String> invalidNames = new ArrayList<>();
-            if (!mentionedNames.isEmpty()) {
-                Set<String> validNames = filterValidActiveSuppliers(mentionedNames);
-                Set<String> invalidSet = new HashSet<>(mentionedNames);
-                invalidSet.removeAll(validNames);
-                List<VectorDocument> filtered = candidates.stream()
-                        .filter(d -> !containsAny(d.content(), invalidSet))
-                        .toList();
-                if (!filtered.isEmpty()) {
-                    compliant = filtered;
-                }
-                invalidNames.addAll(invalidSet);
-            }
+            GraphFilterResult g = applyGraphFilter(candidates);
+            compliant = g.documents();
             lat.put("graph", ms(t1));
-            trace.setFilterInvalidNames(invalidNames);
-            trace.setFilterDroppedDocIds(droppedIds(candidates, compliant));
+            trace.setFilterInvalidNames(g.invalidNames());
+            trace.setFilterDroppedDocIds(g.droppedDocIds());
         } else {
             lat.put("graph", 0L);
         }
 
-        // 3. 交叉编码器重排序（可跳过）
+        // 3. rerank 精排（钩子步骤）
         List<VectorDocument> finalDocs;
-        // 消融开关：NO_RERANK / VECTOR_ONLY 跳过精排，直接按向量相似度序截断 Top-K
-        boolean doRerank = m != RetrieveMode.NO_RERANK && m != RetrieveMode.VECTOR_ONLY;
-        if (doRerank) {
+        if (isRerankEnabled()) {
             long t2 = System.nanoTime();
-            finalDocs = rerankService.rerank(query, compliant, topK);
+            finalDocs = applyRerank(query, compliant, topK);
             lat.put("rerank", ms(t2));
             trace.setRerankHits(toLayerHitsFromDocs(finalDocs));
         } else {
@@ -111,6 +100,47 @@ public class HybridRagService {
         trace.setLayerLatencyMs(lat);
         return new RagRetrievalResult(finalDocs, trace);
     }
+
+    // ==================== 钩子：子类覆写开启哪层 ====================
+
+    /** 是否开启 Neo4j 合规过滤。默认关，由子类覆写。 */
+    protected boolean isGraphEnabled() {
+        return false;
+    }
+
+    /** 是否开启 rerank 精排。默认关，由子类覆写。 */
+    protected boolean isRerankEnabled() {
+        return false;
+    }
+
+    // ==================== 真实实现（共享） ====================
+
+    /** Neo4j 合规过滤：剔除提到「不合规供应商」的文档；过滤后为空则回退全部。 */
+    protected GraphFilterResult applyGraphFilter(List<VectorDocument> candidates) {
+        Set<String> mentionedNames = extractMentionedSupplierNames(candidates);
+        List<String> invalidNames = new ArrayList<>();
+        List<VectorDocument> compliant = candidates;
+        if (!mentionedNames.isEmpty()) {
+            Set<String> validNames = filterValidActiveSuppliers(mentionedNames);
+            Set<String> invalidSet = new HashSet<>(mentionedNames);
+            invalidSet.removeAll(validNames);
+            List<VectorDocument> filtered = candidates.stream()
+                    .filter(d -> !containsAny(d.content(), invalidSet))
+                    .toList();
+            if (!filtered.isEmpty()) {
+                compliant = filtered;
+            }
+            invalidNames.addAll(invalidSet);
+        }
+        return new GraphFilterResult(compliant, droppedIds(candidates, compliant), invalidNames);
+    }
+
+    /** 交叉编码器精排。 */
+    protected List<VectorDocument> applyRerank(String query, List<VectorDocument> candidates, int topK) {
+        return rerankService.rerank(query, candidates, topK);
+    }
+
+    // ==================== 辅助 ====================
 
     private List<LayerHit> toLayerHits(List<VectorHit> hits) {
         List<LayerHit> list = new ArrayList<>(hits.size());
@@ -198,5 +228,11 @@ public class HybridRagService {
             }
         }
         return false;
+    }
+
+    /** 图过滤结果：过滤后文档 + 被剔除的文档 ID + 触发剔除的不合规供应商名。 */
+    public record GraphFilterResult(List<VectorDocument> documents,
+                                    List<String> droppedDocIds,
+                                    List<String> invalidNames) {
     }
 }

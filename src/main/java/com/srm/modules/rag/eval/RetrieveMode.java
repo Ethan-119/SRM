@@ -1,4 +1,6 @@
-package com.srm.modules.rag.service;
+package com.srm.modules.rag.eval;
+
+import com.srm.modules.rag.pipeline.AbstractRetrievalPipeline;
 
 /**
  * 混合检索的消融模式（Ablation Study，评测专用）。
@@ -7,7 +9,7 @@ package com.srm.modules.rag.service;
  * 通过指标对比把漏召回/指标下降归因到具体某一层（是向量召回没命中？合规过滤误杀？
  * 还是 rerank 排错序？），而不是笼统地说"效果不好"。</p>
  *
- * <p>主链路（见 {@link HybridRagService#retrieveTraced}）由三层组成：</p>
+ * <p>主链路（见 {@link AbstractRetrievalPipeline#execute}）由三层组成：</p>
  * <pre>
  *   向量召回(pgvector Top-N)  →  Neo4j 合规过滤  →  rerank 交叉编码器精排  →  Top-K
  * </pre>

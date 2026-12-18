@@ -86,6 +86,7 @@ public class AgentService {
         acquire(lock);
         long holderThreadId = Thread.currentThread().getId();
 
+        //锁的粒度是Session级别，防止上一条消息答案未生成完毕，所有acquire应该在消息落库之前，以此达到单个消息的锁。
         try {
             List<Message> history = toAiMessages(chatHistoryService.get(sessionId, userId));
             chatHistoryService.append(sessionId, userId, new ChatMessage("user", query));
@@ -124,6 +125,11 @@ public class AgentService {
         chatHistoryService.clear(sessionId, userId);
     }
 
+    /**
+     *
+     * 触发时机：用户第一条消息的回答还没有生成完毕，此时用户又发送了一条消息
+     * @param lock
+     */
     private void acquire(RLock lock) {
         try {
             if (!lock.tryLock(10, TimeUnit.SECONDS)) {

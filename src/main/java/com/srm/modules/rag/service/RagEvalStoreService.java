@@ -1,4 +1,4 @@
-package com.srm.modules.rag.eval;
+package com.srm.modules.rag.service;
 
 import cn.hutool.json.JSONUtil;
 import com.srm.modules.rag.entity.RagEvalResultEntity;
@@ -53,6 +53,7 @@ public class RagEvalStoreService {
     /** 评测完成：回写聚合指标 + 状态 + 落用例明细。 */
     @Transactional
     public void markCompleted(Long runId, EvalReport report) {
+        //聚合结果：批次
         RagEvalRun run = new RagEvalRun();
         run.setId(runId);
         run.setStatus("COMPLETED");
@@ -71,6 +72,7 @@ public class RagEvalStoreService {
         run.setLatencyP99(toLong(report.getLatencyP99()));
         runMapper.updateById(run);
 
+        //明细结果：单个用例
         List<EvalResult> results = report.getResults();
         if (results != null) {
             for (EvalResult r : results) {

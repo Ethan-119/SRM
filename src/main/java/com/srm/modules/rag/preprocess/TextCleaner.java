@@ -1,4 +1,4 @@
-package com.srm.modules.rag.service;
+package com.srm.modules.rag.preprocess;
 
 import com.srm.modules.rag.vo.CleanStats;
 import org.springframework.stereotype.Component;

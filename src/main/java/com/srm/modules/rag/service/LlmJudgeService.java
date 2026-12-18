@@ -1,4 +1,4 @@
-package com.srm.modules.rag.eval;
+package com.srm.modules.rag.service;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.chat.client.ChatClient;

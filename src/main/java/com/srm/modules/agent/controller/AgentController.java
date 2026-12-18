@@ -56,7 +56,7 @@ public class AgentController {
 
         // 显式 subscribe + dispose：客户端断开时（写出失败 → onError）会取消上游订阅，
         // 从而触发 AgentService.stream 里的 doFinally（落库半截答案 + 释放 session 信号量）。
-        // 原来的 toIterable() 阻塞迭代在写出异常时不会取消订阅，doFinally 收不到 CANCEL。
+        // 原来的 toIterable () 阻塞迭代在写出异常时不会取消订阅，doFinally 收不到 CANCEL。
         Disposable subscription = agentService.stream(request.getQuery(), request.getSessionId(), userId)
                 .doFinally(sig -> finished.countDown())
                 .subscribe(

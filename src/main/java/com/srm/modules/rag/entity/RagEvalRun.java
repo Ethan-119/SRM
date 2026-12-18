@@ -26,7 +26,7 @@ public class RagEvalRun extends BaseEntity {
      * 消融模式（对照实验，定位漏召回来自哪一层）：
      * FULL=完整链路基线 / NO_GRAPH=跳过 Neo4j 合规过滤 / NO_RERANK=跳过 rerank 精排 /
      * VECTOR_ONLY=纯向量。
-     * 取值与解析逻辑见 {@link com.srm.modules.rag.service.RetrieveMode}，空值按 FULL 处理。
+     * 取值与解析逻辑见 {@link com.srm.modules.rag.eval.RetrieveMode}，空值按 FULL 处理。
      */
     private String ablate;
 

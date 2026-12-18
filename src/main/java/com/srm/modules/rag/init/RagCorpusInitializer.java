@@ -37,7 +37,7 @@ import java.util.stream.Collectors;
  * </ul>
  *
  * <p>文档正文中的供应商名与 Neo4j {@code Supplier.name} 完全一致，保证
- * {@code HybridRagService} 的结构化过滤能命中。</p>
+ * {@code FullRetrievalPipeline} 的结构化过滤能命中。</p>
  */
 @Slf4j
 @Component

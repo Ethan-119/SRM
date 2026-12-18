@@ -3,6 +3,7 @@ package com.srm.modules.rag.service;
 import cn.hutool.json.JSONUtil;
 import com.srm.modules.rag.entity.RagDocument;
 import com.srm.modules.rag.mapper.RagDocumentMapper;
+import com.srm.modules.rag.pipeline.AbstractRetrievalPipeline;
 import com.srm.modules.rag.vo.VectorDocument;
 import com.srm.modules.rag.vo.VectorHit;
 import lombok.RequiredArgsConstructor;
@@ -41,14 +42,9 @@ public class RagDocumentService {
         pgVectorStoreService.saveVector(id, content);
     }
 
-    /** 语义检索：向量命中后回查主数据正文。 */
-    public List<VectorDocument> search(String query, int topK) {
-        return searchWithHits(query, topK).documents();
-    }
-
     /**
      * 语义检索（带原始命中）：同时返回正文文档与 pgvector 原始命中（docId + 相似度）。
-     * 供 {@link com.srm.modules.rag.service.HybridRagService} 做分层 trace。
+     * 供 {@link AbstractRetrievalPipeline} 做分层 trace。
      */
     public SearchResult searchWithHits(String query, int topK) {
         List<VectorHit> hits = pgVectorStoreService.search(query, topK);

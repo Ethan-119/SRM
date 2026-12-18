@@ -1,4 +1,4 @@
-package com.srm.modules.rag.eval;
+package com.srm.modules.rag.service;
 
 import com.srm.modules.rag.eval.model.EvalCase;
 import org.springframework.beans.factory.annotation.Value;

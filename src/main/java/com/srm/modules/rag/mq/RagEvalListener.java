@@ -1,9 +1,11 @@
-package com.srm.modules.rag.eval;
+package com.srm.modules.rag.mq;
 
 import com.srm.config.RabbitMqConfig;
+import com.srm.modules.rag.eval.RagEvalRunner;
+import com.srm.modules.rag.eval.RetrieveMode;
 import com.srm.modules.rag.eval.model.EvalReport;
-import com.srm.modules.rag.eval.model.EvalTaskMessage;
-import com.srm.modules.rag.service.RetrieveMode;
+import com.srm.modules.rag.service.RagEvalService;
+import com.srm.modules.rag.service.RagEvalStoreService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;

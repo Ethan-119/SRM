@@ -3,11 +3,11 @@ package com.srm.modules.rag.controller;
 import com.srm.common.Result;
 import com.srm.config.RabbitMqConfig;
 import com.srm.modules.rag.dto.RagDocumentDTO;
+import com.srm.modules.rag.pipeline.FullRetrievalPipeline;
+import com.srm.modules.rag.preprocess.StructuredRecordParser;
+import com.srm.modules.rag.preprocess.TextChunker;
+import com.srm.modules.rag.preprocess.TextCleaner;
 import com.srm.modules.rag.service.DocumentParserService;
-import com.srm.modules.rag.service.HybridRagService;
-import com.srm.modules.rag.service.StructuredRecordParser;
-import com.srm.modules.rag.service.TextChunker;
-import com.srm.modules.rag.service.TextCleaner;
 import com.srm.modules.rag.vo.CleanPreviewResult;
 import com.srm.modules.rag.vo.FileUploadResult;
 import com.srm.modules.rag.vo.VectorDocument;
@@ -39,7 +39,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class RagController {
 
-    private final HybridRagService hybridRagService;
+    private final FullRetrievalPipeline fullRetrievalPipeline;
     private final RabbitTemplate rabbitTemplate;
     private final DocumentParserService documentParserService;
     private final TextChunker textChunker;
@@ -50,7 +50,7 @@ public class RagController {
     @GetMapping("/search")
     public Result<List<VectorDocument>> search(@RequestParam String query,
                                                @RequestParam(defaultValue = "5") int topK) {
-        return Result.ok(hybridRagService.retrieve(query, topK));
+        return Result.ok(fullRetrievalPipeline.retrieve(query, topK));
     }
 
     @Operation(summary = "提交文档向量化任务（异步）")

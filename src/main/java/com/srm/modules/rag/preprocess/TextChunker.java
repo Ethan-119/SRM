@@ -1,4 +1,4 @@
-package com.srm.modules.rag.service;
+package com.srm.modules.rag.preprocess;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;

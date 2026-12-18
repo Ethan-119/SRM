@@ -3,8 +3,7 @@ package com.srm.modules.rag.eval;
 import com.srm.modules.rag.eval.model.EvalCase;
 import com.srm.modules.rag.eval.model.EvalReport;
 import com.srm.modules.rag.eval.model.EvalResult;
-import com.srm.modules.rag.service.HybridRagService;
-import com.srm.modules.rag.service.RetrieveMode;
+import com.srm.modules.rag.service.LlmJudgeService;
 import com.srm.modules.rag.vo.RagRetrievalResult;
 import com.srm.modules.rag.vo.VectorDocument;
 import lombok.RequiredArgsConstructor;
@@ -37,7 +36,7 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class RagEvalRunner {
 
-    private final HybridRagService hybridRagService;
+    private final RetrievalPipelineRegistry retrievalPipelineRegistry;
     private final ChatClient chatClient;
     private final LlmJudgeService llmJudgeService;
 
@@ -55,7 +54,7 @@ public class RagEvalRunner {
 
     private EvalResult evaluate(EvalCase c, int k, RetrieveMode mode) {
         long start = System.nanoTime();
-        RagRetrievalResult retrieval = hybridRagService.retrieveTraced(c.getQuestion(), k, mode);
+        RagRetrievalResult retrieval = retrievalPipelineRegistry.get(mode).execute(c.getQuestion(), k);
         long latencyMs = (System.nanoTime() - start) / 1_000_000;
         List<VectorDocument> docs = retrieval.documents();
 

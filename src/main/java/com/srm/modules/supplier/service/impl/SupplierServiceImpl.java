@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.srm.common.CacheConstants;
+import com.srm.common.exception.BusinessException;
 import com.srm.modules.graph.service.Neo4jSyncRetryService;
 import com.srm.modules.graph.service.SupplierGraphSyncPublisher;
 import com.srm.modules.graph.service.Neo4jSyncService;
@@ -26,6 +27,7 @@ import java.io.Serializable;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
@@ -120,6 +122,7 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
 
     @Override
     public boolean save(Supplier entity) {
+        validateInitialStatus(entity);
         boolean ok = super.save(entity);
         if (ok) {
             List<Long> ids = entity.getId() == null ? List.of() : List.of(entity.getId());
@@ -139,6 +142,10 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
     public int batchCreate(List<Supplier> suppliers) {
         if (suppliers == null || suppliers.isEmpty()) {
             return 0;
+        }
+        // 新增只允许进入「注册 / 待审核」，防止绕过审核直接写入活跃状态
+        for (Supplier supplier : suppliers) {
+            validateInitialStatus(supplier);
         }
         boolean ok = super.saveBatch(suppliers);
         if (!ok) {
@@ -162,11 +169,17 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
 
     @Override
     public boolean updateById(Supplier entity) {
+        Supplier before = entity.getId() == null ? null : super.getById(entity.getId());
         boolean ok = super.updateById(entity);
         if (ok) {
             deleteCache(entity.getId());
-            // 状态、地区、资质等级等字段变更后同步图谱
-            syncSupplierSafely(entity.getId());
+            Supplier after = entity.getId() == null ? null : super.getById(entity.getId());
+            // 只有图谱字段变化才同步 Neo4j：
+            // 联系人/电话/邮箱/地址/备注等普通资料修改不触发图谱写入；
+            // 状态、资质等级、地区、主营品类、名称变化走同步更新，保证合规过滤和评分及时生效。
+            if (graphFieldsChanged(before, after)) {
+                syncSupplierSafely(entity.getId());
+            }
         }
         return ok;
     }
@@ -194,6 +207,33 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
                     key, "", Duration.ofMinutes(CacheConstants.NULL_CACHE_TTL_MINUTES));
         }
         return supplier;
+    }
+
+    /** 新增供应商只允许注册/待审核，审核通过后由 update 流程变更状态并同步图谱。 */
+    void validateInitialStatus(Supplier supplier) {
+        if (supplier == null) {
+            return;
+        }
+        Integer status = supplier.getStatus();
+        if (status == null) {
+            supplier.setStatus(0);
+            return;
+        }
+        if (status != 0 && status != 1) {
+            throw new BusinessException(400, "新增供应商只能为注册或待审核状态，审核通过后再变更状态");
+        }
+    }
+
+    /** 判断是否修改了实际写入 Neo4j 的字段。 */
+    boolean graphFieldsChanged(Supplier before, Supplier after) {
+        if (before == null || after == null) {
+            return before != after;
+        }
+        return !Objects.equals(before.getSupplierName(), after.getSupplierName())
+                || !Objects.equals(before.getStatus(), after.getStatus())
+                || !Objects.equals(before.getQualificationLevel(), after.getQualificationLevel())
+                || !Objects.equals(before.getRegion(), after.getRegion())
+                || !Objects.equals(before.getMainCategory(), after.getMainCategory());
     }
 
     /** 有效供应商写入详情缓存；非有效状态不写详情缓存（走空值缓存由回源逻辑处理）。 */

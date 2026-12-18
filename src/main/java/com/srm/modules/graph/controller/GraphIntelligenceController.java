@@ -33,7 +33,7 @@ import java.util.Map;
  *   <li>同步补偿：定时对账、Redis 失败重试队列、Neo4j 恢复后全量同步；</li>
  *   <li>按需分析：本控制器各 GET 接口（集中度/替代供应商/关联风险/评分/画像）；</li>
  *   <li>AI Agent 工具：{@code GraphAnalysisTools} 由 LLM 在对话中按需调用；</li>
- *   <li>RAG 混合检索：{@code HybridRagService} 每次检索时查询图谱做结构化过滤。</li>
+ *   <li>RAG 混合检索：{@code FullRetrievalPipeline} 每次检索时查询图谱做结构化过滤。</li>
  * </ul>
  */
 @Tag(name = "供应链智能分析")
