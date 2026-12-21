@@ -1,7 +1,8 @@
 package com.srm.modules.cert.service;
 
+import com.srm.common.util.UserContext;
+import com.srm.modules.cert.entity.SupplierCert;
 import com.srm.modules.graph.repository.Neo4jSupplierRepository;
-import com.srm.modules.graph.service.Neo4jSyncService;
 import com.srm.modules.graph.vo.CertExpiryAlert;
 import com.srm.modules.notification.service.NotificationService;
 import com.srm.modules.supplier.entity.Supplier;
@@ -18,8 +19,9 @@ import java.util.List;
 /**
  * 供应商资质到期自动续期工作流。
  *
- * 定时扫描即将到期资质 → 通知供应商 → 供应商上传新资质 → AI 自动审核
- * → 写 PG 并同步图谱 → 到期未续期自动冻结。
+ * <p>定时扫描即将到期资质 → 通知供应商 → 供应商上传新资质 → AI 自动审核
+ * → 最小字段写入 PG → 事务提交后通过观察者模式通知 Neo4j 增量同步
+ * → 通知管理员 → 到期未续期自动冻结。</p>
  */
 @Slf4j
 @Service
@@ -31,7 +33,6 @@ public class CertRenewalWorkflowService {
     private final SupplierService supplierService;
     private final NotificationService notificationService;
     private final SupplierCertService supplierCertService;
-    private final Neo4jSyncService neo4jSyncService;
 
     /** 供应商状态：冻结 */
     private static final int STATUS_FROZEN = 4;
@@ -57,29 +58,51 @@ public class CertRenewalWorkflowService {
 
     /**
      * 触发时机：供应商上传新资质时手动触发（{@code POST /api/cert/review}）。
-     * 动作：基础规则 + LLM 审核 → 通过则先写 PG（srm_supplier_cert 权威源），
-     * 再同步到 Neo4j；无关联风险恢复合作状态，有风险则通知管理员。
+     * 动作：基础规则 + LLM 审核 → 通过则以最小字段权限写 PG → 事务提交后自动发布
+     * 资质图谱增量同步消息 → 通知管理员；无关联风险则恢复合作状态，有风险则附带提示。
      */
     public void autoReviewCert(Long supplierId, String certType, String certNo, LocalDate newExpireDate) {
         boolean valid = aiReviewCert(certType, certNo, newExpireDate);
+        Long operatorId = UserContext.getUserId();
+
         if (!valid) {
+            log.warn("[CertReview][AI] 审核未通过 operatorId={} supplierId={} certType={} certNo={} newExpireDate={}",
+                    operatorId, supplierId, certType, certNo, newExpireDate);
             notificationService.notifySupplier(supplierId, "资质审核未通过，请重新上传清晰的资质扫描件。");
             return;
         }
 
-        // 先写 PG 权威源，再同步到 Neo4j，恢复「PG 为准」
-        supplierCertService.upsert(supplierId, certType, certNo, newExpireDate);
-        neo4jSyncService.syncCert();
+        log.info("[CertReview][AI] 审核通过 operatorId={} supplierId={} certType={} certNo={} newExpireDate={}",
+                operatorId, supplierId, certType, certNo, newExpireDate);
 
-        List<String> risks = neo4jRepo.getRelatedRisks(supplierId);
-        if (risks.isEmpty()) {
+        // 先写 PG；SupplierCertService 在事务提交后自动发布 certNo 增量同步消息给图谱监听器
+        SupplierCert approved = supplierCertService.approveAfterReview(supplierId, certType, certNo, newExpireDate);
+        log.info("[CertReview] PG写入完成并已通知图谱同步 operatorId={} supplierId={} certType={} certNo={} status={} updateTime={}",
+                operatorId, supplierId, certType, certNo, approved.getStatus(), approved.getUpdateTime());
+
+        List<String> risks = List.of();
+        boolean riskQueryFailed = false;
+        try {
+            risks = neo4jRepo.getRelatedRisks(supplierId);
+        } catch (Exception e) {
+            riskQueryFailed = true;
+            log.warn("[CertReview] 关联风险查询失败，保持供应商状态不变 supplierId={}: {}", supplierId, e.getMessage());
+        }
+
+        String approvedSummary = String.format(
+                "供应商[%d]资质已更新并通过AI审核：类型=%s，证书编号=%s，新有效期=%s",
+                supplierId, certType, certNo, newExpireDate);
+        if (riskQueryFailed) {
+            notificationService.notifyManager(approvedSummary + "，但关联风险查询失败，未自动恢复合作状态，请人工复核。");
+        } else if (risks.isEmpty()) {
             supplierService.updateById(withStatus(supplierId, STATUS_ACTIVE));
             notificationService.notifySupplier(supplierId, "资质续期审核通过，已恢复合作状态。");
+            notificationService.notifyManager(approvedSummary + "，供应商已恢复合作状态。");
         } else {
-            notificationService.notifyManager("供应商 " + supplierId + " 资质续期后发现新的关联风险："
-                    + String.join("、", risks));
+            notificationService.notifyManager(approvedSummary + "，但发现关联风险：" + String.join("、", risks));
         }
-        log.info("资质审核完成: 供应商 {} 的 {} 更新至 {}", supplierId, certType, newExpireDate);
+        log.info("[CertReview] 资质审核闭环完成 operatorId={} supplierId={} certType={} certNo={} risks={} riskQueryFailed={}",
+                operatorId, supplierId, certType, certNo, risks.size(), riskQueryFailed);
     }
 
     /**

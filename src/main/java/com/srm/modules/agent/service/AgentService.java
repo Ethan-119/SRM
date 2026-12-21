@@ -62,12 +62,12 @@ public class AgentService {
         acquire(lock);
 
         try {
-            List<Message> history = toAiMessages(chatHistoryService.get(sessionId, userId));
+            HistoryContext memory = loadHistoryContext(sessionId, userId);
             chatHistoryService.append(sessionId, userId, new ChatMessage("user", query));
 
             String answer = chatClient.prompt()
-                    .system(SYSTEM_PROMPT)
-                    .messages(history)
+                    .system(buildSystemPrompt(memory.summary()))
+                    .messages(memory.messages())
                     .user(query)
                     .call()
                     .content();
@@ -88,13 +88,13 @@ public class AgentService {
 
         //锁的粒度是Session级别，防止上一条消息答案未生成完毕，所有acquire应该在消息落库之前，以此达到单个消息的锁。
         try {
-            List<Message> history = toAiMessages(chatHistoryService.get(sessionId, userId));
+            HistoryContext memory = loadHistoryContext(sessionId, userId);
             chatHistoryService.append(sessionId, userId, new ChatMessage("user", query));
 
             StringBuilder full = new StringBuilder();
             return chatClient.prompt()
-                    .system(SYSTEM_PROMPT)
-                    .messages(history)
+                    .system(buildSystemPrompt(memory.summary()))
+                    .messages(memory.messages())
                     .user(query)
                     .stream()
                     .content()
@@ -147,12 +147,32 @@ public class AgentService {
         }
     }
 
+    private HistoryContext loadHistoryContext(String sessionId, Long userId) {
+        // 先读原始窗口，再读摘要：若摘要刚好完成，最多产生一次重复上下文，不会丢失原始消息
+        List<ChatMessage> recent = chatHistoryService.get(sessionId, userId);
+        String summary = chatHistoryService.getSummary(sessionId, userId);
+        return new HistoryContext(toAiMessages(recent), summary);
+    }
+
+    private String buildSystemPrompt(String summary) {
+        if (summary == null || summary.isBlank()) {
+            return SYSTEM_PROMPT;
+        }
+        return SYSTEM_PROMPT + "\n\n以下是与当前用户的历史会话摘要，请结合最近对话保持记忆连续性：\n" + summary;
+    }
+
     private List<Message> toAiMessages(List<ChatMessage> messages) {
+        if (messages == null) {
+            return List.of();
+        }
         return messages.stream().map(m -> {
             if ("user".equals(m.getRole())) {
                 return (Message) new UserMessage(m.getContent());
             }
             return new AssistantMessage(m.getContent());
         }).toList();
+    }
+
+    private record HistoryContext(List<Message> messages, String summary) {
     }
 }

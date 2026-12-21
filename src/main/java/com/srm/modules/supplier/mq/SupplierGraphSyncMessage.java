@@ -1,4 +1,4 @@
-package com.srm.modules.graph.dto;
+package com.srm.modules.supplier.mq;
 
 import java.util.List;
 

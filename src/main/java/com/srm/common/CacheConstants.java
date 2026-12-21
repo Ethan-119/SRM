@@ -47,11 +47,20 @@ public final class CacheConstants {
     /** 字典类型互斥锁 — 防缓存击穿 */
     public static final String LOCK_DICT_TYPE = "srm:lock:dict:type:";
 
-    /** Agent 会话历史 — Redis 短期窗口（LIST），长期记忆在 PG srm_agent_message 表 */
+    /** Agent 会话原始消息窗口（LIST）：当前尚未摘要的最近消息，长期原文在 PG srm_agent_message 表 */
     public static final String AGENT_HISTORY_KEY = "srm:agent:history:";
+
+    /** Agent 会话摘要生成中的原始消息缓冲（LIST），用于摘要异步失败重试和上下文保底 */
+    public static final String AGENT_SUMMARY_PENDING_KEY = "srm:agent:summary:pending:";
+
+    /** Agent 会话滚动摘要（STRING）：与原始消息窗口分离，避免污染前端聊天记录 */
+    public static final String AGENT_SUMMARY_KEY = "srm:agent:summary:";
 
     /** Agent 会话记忆分布式锁 — 按「用户 + 会话」粒度，串行化同一会话内的读改写 */
     public static final String LOCK_AGENT_HISTORY = "srm:lock:agent:history:";
+
+    /** Agent 会话摘要生成分布式锁 — 避免同一会话重复触发摘要 */
+    public static final String LOCK_AGENT_SUMMARY = "srm:lock:agent:summary:";
 
     // ========== 供应商图谱风险评分 ==========
 

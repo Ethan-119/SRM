@@ -26,6 +26,8 @@ public class Neo4jSyncRetryService {
     private static final String SUPPLIER_DELETE = "SUPPLIER_DELETE";
     private static final String ORDER_UPSERT = "ORDER_UPSERT";
     private static final String ORDER_DELETE = "ORDER_DELETE";
+    private static final String CERT_UPSERT = "CERT_UPSERT";
+    private static final String CERT_DELETE = "CERT_DELETE";
 
     private static final long BASE_DELAY_MS = 10_000L;
     private static final long MAX_DELAY_MS = 300_000L;
@@ -62,6 +64,18 @@ public class Neo4jSyncRetryService {
     public void enqueueOrderDelete(String orderNo, String error) {
         if (orderNo != null && !orderNo.isBlank()) {
             enqueue(ORDER_DELETE, orderNo, error);
+        }
+    }
+
+    public void enqueueCertUpsert(String certNo, String error) {
+        if (certNo != null && !certNo.isBlank()) {
+            enqueue(CERT_UPSERT, certNo, error);
+        }
+    }
+
+    public void enqueueCertDelete(String certNo, String error) {
+        if (certNo != null && !certNo.isBlank()) {
+            enqueue(CERT_DELETE, certNo, error);
         }
     }
 
@@ -215,6 +229,8 @@ public class Neo4jSyncRetryService {
             case SUPPLIER_DELETE -> neo4jSyncService.deleteSupplier(Long.valueOf(key));
             case ORDER_UPSERT -> neo4jSyncService.syncOrder(Long.valueOf(key));
             case ORDER_DELETE -> neo4jSyncService.deleteOrderByOrderNo(key);
+            case CERT_UPSERT -> neo4jSyncService.syncCertByCertNo(key);
+            case CERT_DELETE -> neo4jSyncService.deleteCertByCertNo(key);
             case FULL_SYNC -> neo4jSyncService.syncAll();
             default -> throw new IllegalArgumentException("未知重试任务类型: " + type);
         }

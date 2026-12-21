@@ -145,10 +145,12 @@ public class SupplierGraphScoreService {
     @Scheduled(fixedDelayString = "${srm.graph-score.page-rank-refresh-ms:180000}",
             initialDelayString = "${srm.graph-score.page-rank-initial-delay-ms:5000}")
     public void scheduledRefreshPageRank() {
+        long startNs = System.nanoTime();
         try {
             PageRankResult result = refreshPageRankSerialized();
-            log.debug("[GraphScore] PageRank 定时刷新完成 nodes={} edges={}",
-                    result.supplierCount(), result.edgeCount());
+            long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
+            log.debug("[GraphScore] PageRank 定时刷新完成 nodes={} edges={} elapsedMs={}",
+                    result.supplierCount(), result.edgeCount(), elapsedMs);
         } catch (Exception e) {
             log.warn("[GraphScore] PageRank 定时刷新失败（不影响查询，后续会重试）: {}", e.getMessage());
         }
@@ -296,7 +298,8 @@ public class SupplierGraphScoreService {
         boolean locked = false;
         try {
             lock = redissonClient.getLock(CacheConstants.LOCK_GRAPH_PAGERANK);
-            locked = lock.tryLock(3, 30, TimeUnit.SECONDS);
+            // 使用 watchdog 自动续期，避免 PageRank 耗时超过固定租期时锁提前失效
+            locked = lock.tryLock(3, TimeUnit.SECONDS);
             if (locked) {
                 return refreshPageRankInternal();
             }

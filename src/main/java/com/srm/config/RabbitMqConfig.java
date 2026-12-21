@@ -21,6 +21,9 @@ public class RabbitMqConfig {
     /** 供应商图谱增量同步队列（单条新增 / 批量新增成功后发送 supplierId 列表） */
     public static final String SUPPLIER_GRAPH_SYNC_QUEUE = "srm.graph.supplier.sync.queue";
 
+    /** 资质证书图谱增量同步队列（PG 写入成功后发送 certNo 列表） */
+    public static final String CERT_GRAPH_SYNC_QUEUE = "srm.graph.cert.sync.queue";
+
     @Bean
     public Queue ragEvalQueue() {
         return new Queue(RAG_EVAL_QUEUE, true);
@@ -34,6 +37,11 @@ public class RabbitMqConfig {
     @Bean
     public Queue supplierGraphSyncQueue() {
         return new Queue(SUPPLIER_GRAPH_SYNC_QUEUE, true);
+    }
+
+    @Bean
+    public Queue certGraphSyncQueue() {
+        return new Queue(CERT_GRAPH_SYNC_QUEUE, true);
     }
 
     /** JSON 消息转换器（发送端 + 监听端共用） */

@@ -23,6 +23,7 @@
         <redisson.version>3.45.0</redisson.version>
         <hutool.version>5.8.35</hutool.version>
         <knife4j.version>4.5.0</knife4j.version>
+        <springdoc.version>2.7.0</springdoc.version>
         <sa-token.version>1.46.0</sa-token.version>
         <spring-ai.version>1.0.0</spring-ai.version>
         <neo4j-driver.version>5.24.0</neo4j-driver.version>
@@ -141,6 +142,12 @@
             <groupId>com.github.xiaoymin</groupId>
             <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
             <version>${knife4j.version}</version>
+        </dependency>
+        <!-- 覆盖 Knife4j 传递的 springdoc 2.3.0，兼容 Spring Boot 3.5 / Spring Framework 6.2 -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+            <version>${springdoc.version}</version>
         </dependency>
 
         <!-- BCrypt（密码加密） -->

@@ -16,7 +16,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -64,16 +66,34 @@ public class Neo4jSyncService {
     public int syncUsers() {
         List<User> users = userMapper.selectList(null);
         for (User u : users) {
-            graphRepository.write("""
-                    MERGE (n:User {id: $id})
-                    SET n.name = $name, n.dept = $dept
-                    """, Map.of(
-                    "id", u.getId(),
-                    "name", u.getRealName() == null ? "" : u.getRealName(),
-                    "dept", u.getDepartment() == null ? "" : u.getDepartment()));
+            syncUserNode(u);
         }
         log.info("[Neo4jSync] 同步用户 {} 个", users.size());
         return users.size();
+    }
+
+    /** 按用户 ID 精准增量同步，供对账修复使用。 */
+    public void syncUsersByIds(Collection<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return;
+        }
+        List<Long> ids = userIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return;
+        }
+        for (User user : userMapper.selectBatchIds(ids)) {
+            syncUserNode(user);
+        }
+    }
+
+    private void syncUserNode(User u) {
+        graphRepository.write("""
+                MERGE (n:User {id: $id})
+                SET n.name = $name, n.dept = $dept
+                """, Map.of(
+                "id", u.getId(),
+                "name", u.getRealName() == null ? "" : u.getRealName(),
+                "dept", u.getDepartment() == null ? "" : u.getDepartment()));
     }
 
     // ==================== 供应商 ====================
@@ -207,15 +227,77 @@ public class Neo4jSyncService {
         return certs.size();
     }
 
-    private void syncCert(SupplierCert cert) {
+    /** 按证书号精准增量同步，供对账修复使用。 */
+    public void syncCertsByCertNos(Collection<String> certNos) {
+        if (certNos == null || certNos.isEmpty()) {
+            return;
+        }
+        List<String> nos = certNos.stream()
+                .filter(Objects::nonNull).filter(s -> !s.isBlank()).distinct().toList();
+        if (nos.isEmpty()) {
+            return;
+        }
+        List<SupplierCert> certs = supplierCertMapper.selectList(
+                new LambdaQueryWrapper<SupplierCert>().in(SupplierCert::getCertNo, nos));
+        for (SupplierCert cert : certs) {
+            syncCert(cert);
+        }
+    }
+
+    /** 按单个证书号精准增量同步。 */
+    public void syncCertByCertNo(String certNo) {
+        if (certNo == null || certNo.isBlank()) {
+            return;
+        }
+        syncCertsByCertNos(List.of(certNo));
+    }
+
+    /** 按证书号精准删除 Cert 节点及其关系。 */
+    public void deleteCertByCertNo(String certNo) {
+        if (certNo == null || certNo.isBlank()) {
+            return;
+        }
         graphRepository.write("""
-                MERGE (s:Supplier {id: $supplierId})
+                MATCH (c:Cert {certNo: $certNo})
+                DETACH DELETE c
+                """, Map.of("certNo", certNo));
+    }
+
+    /** 供应商恢复后，补齐其名下证书与供应商的图谱关系。 */
+    public void syncCertsBySupplierIds(Collection<Long> supplierIds) {
+        if (supplierIds == null || supplierIds.isEmpty()) {
+            return;
+        }
+        List<Long> ids = supplierIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return;
+        }
+        List<SupplierCert> certs = supplierCertMapper.selectList(
+                new LambdaQueryWrapper<SupplierCert>().in(SupplierCert::getSupplierId, ids));
+        for (SupplierCert cert : certs) {
+            syncCert(cert);
+        }
+    }
+
+    private void syncCert(SupplierCert cert) {
+        // 证书归属以 PG 为准；若供应商已删除只保留证书节点，绝不 MERGE 复活 stale Supplier
+        graphRepository.write("""
                 MERGE (c:Cert {certNo: $certNo})
                 SET c.type = $certType, c.issueDate = $issueDate,
                     c.expireDate = $expireDate, c.status = $status
-                MERGE (s)-[:CERTIFIED_WITH {status: $status}]->(c)
+                WITH DISTINCT c
+                OPTIONAL MATCH (:Supplier)-[old:CERTIFIED_WITH]->(c)
+                FOREACH (rel IN CASE WHEN old IS NULL THEN [] ELSE [old] END |
+                    DELETE rel
+                )
+                WITH DISTINCT c
+                OPTIONAL MATCH (s:Supplier {id: $supplierId})
+                FOREACH (x IN CASE WHEN s IS NULL THEN [] ELSE [s] END |
+                    MERGE (x)-[r:CERTIFIED_WITH]->(c)
+                    SET r.status = $status
+                )
                 """, Map.of(
-                "supplierId", cert.getSupplierId(),
+                "supplierId", cert.getSupplierId() == null ? -1L : cert.getSupplierId(),
                 "certNo", cert.getCertNo(),
                 "certType", cert.getCertType() == null ? "" : cert.getCertType(),
                 "issueDate", cert.getIssueDate() == null ? "" : cert.getIssueDate().toString(),
@@ -256,41 +338,81 @@ public class Neo4jSyncService {
                 """, Map.of("orderNo", orderNo));
     }
 
-    private void syncOrderNode(Order o) {
-        // 先清理该订单旧关系，避免供应商 / 物料 / 采购员变更后残留旧关系
-        graphRepository.write("""
-                MATCH (po:PurchaseOrder {orderNo: $orderNo})-[r]-()
-                DELETE r
-                """, Map.of("orderNo", o.getOrderNo()));
+    /** 按订单号精准增量同步，供对账修复使用。 */
+    public void syncOrdersByOrderNos(Collection<String> orderNos) {
+        if (orderNos == null || orderNos.isEmpty()) {
+            return;
+        }
+        List<String> nos = orderNos.stream()
+                .filter(Objects::nonNull).filter(s -> !s.isBlank()).distinct().toList();
+        if (nos.isEmpty()) {
+            return;
+        }
+        List<Order> orders = orderMapper.selectList(
+                new LambdaQueryWrapper<Order>().in(Order::getOrderNo, nos));
+        for (Order order : orders) {
+            syncOrderNode(order);
+        }
+    }
 
-        // 订单节点 + 物料节点
+    /** 用户 / 供应商恢复后，重算其关联订单关系；只匹配依赖节点，不复活已删除的 stale 节点。 */
+    public void syncOrdersAffectedBy(Collection<Long> userIds, Collection<Long> supplierIds) {
+        Map<String, Order> affected = new LinkedHashMap<>();
+        if (supplierIds != null && !supplierIds.isEmpty()) {
+            List<Long> ids = supplierIds.stream().filter(Objects::nonNull).distinct().toList();
+            if (!ids.isEmpty()) {
+                for (Order order : orderMapper.selectList(
+                        new LambdaQueryWrapper<Order>().in(Order::getSupplierId, ids))) {
+                    affected.put(order.getOrderNo(), order);
+                }
+            }
+        }
+        if (userIds != null && !userIds.isEmpty()) {
+            List<Long> ids = userIds.stream().filter(Objects::nonNull).distinct().toList();
+            if (!ids.isEmpty()) {
+                for (Order order : orderMapper.selectList(
+                        new LambdaQueryWrapper<Order>().in(Order::getCreateBy, ids))) {
+                    affected.put(order.getOrderNo(), order);
+                }
+            }
+        }
+        for (Order order : affected.values()) {
+            syncOrderNode(order);
+        }
+    }
+
+    private void syncOrderNode(Order o) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("orderNo", o.getOrderNo());
+        params.put("amount", o.getTotalAmount() == null ? 0.0 : o.getTotalAmount().doubleValue());
+        params.put("materialName", o.getMaterialName() == null ? "" : o.getMaterialName());
+        params.put("unitPrice", o.getUnitPrice() == null ? 0.0 : o.getUnitPrice().doubleValue());
+        params.put("qty", o.getQuantity() == null ? 0 : o.getQuantity());
+        params.put("supplierId", o.getSupplierId() == null ? -1L : o.getSupplierId());
+        params.put("userId", o.getCreateBy() == null ? -1L : o.getCreateBy());
+
+        // 单条 Cypher 原子完成“清理旧关系 + 重建新关系”，消除逐订单删建造成的读不一致窗口
         graphRepository.write("""
                 MERGE (po:PurchaseOrder {orderNo: $orderNo})
                 SET po.amount = $amount
+                WITH po
+                OPTIONAL MATCH (po)-[r]-()
+                FOREACH (rel IN CASE WHEN r IS NULL THEN [] ELSE [r] END |
+                    DELETE rel
+                )
+                WITH DISTINCT po
                 MERGE (m:Material {name: $materialName})
                 MERGE (po)-[:CONTAINS {unitPrice: $unitPrice, qty: $qty}]->(m)
-                """, Map.of(
-                "orderNo", o.getOrderNo(),
-                "amount", o.getTotalAmount() == null ? 0.0 : o.getTotalAmount().doubleValue(),
-                "materialName", o.getMaterialName(),
-                "unitPrice", o.getUnitPrice() == null ? 0.0 : o.getUnitPrice().doubleValue(),
-                "qty", o.getQuantity() == null ? 0 : o.getQuantity()));
-
-        // 订单 → 供应商
-        if (o.getSupplierId() != null) {
-            graphRepository.write("""
-                    MATCH (po:PurchaseOrder {orderNo: $orderNo})
-                    MATCH (s:Supplier {id: $supplierId})
-                    MERGE (po)-[:PLACED_TO]->(s)
-                    """, Map.of("orderNo", o.getOrderNo(), "supplierId", o.getSupplierId()));
-        }
-        // 采购员 → 订单
-        if (o.getCreateBy() != null) {
-            graphRepository.write("""
-                    MATCH (po:PurchaseOrder {orderNo: $orderNo})
-                    MERGE (u:User {id: $userId})
-                    MERGE (u)-[:CREATED]->(po)
-                    """, Map.of("orderNo", o.getOrderNo(), "userId", o.getCreateBy()));
-        }
+                WITH po
+                OPTIONAL MATCH (s:Supplier {id: $supplierId})
+                FOREACH (x IN CASE WHEN s IS NULL THEN [] ELSE [s] END |
+                    MERGE (po)-[:PLACED_TO]->(x)
+                )
+                WITH po
+                OPTIONAL MATCH (u:User {id: $userId})
+                FOREACH (x IN CASE WHEN u IS NULL THEN [] ELSE [u] END |
+                    MERGE (x)-[:CREATED]->(po)
+                )
+                """, params);
     }
 }

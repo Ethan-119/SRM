@@ -5,6 +5,13 @@ spring:
   application:
     name: srm
 
+  # 定时任务使用线程池，避免 PageRank 等长任务阻塞对账、重试和健康检查
+  task:
+    scheduling:
+      pool:
+        size: 4
+      thread-name-prefix: srm-sched-
+
   profiles:
     # 默认 dev（本地直接跑）；线上/容器通过 SPRING_PROFILES_ACTIVE=prod 或 --spring.profiles.active=prod 切换
     active: ${SPRING_PROFILES_ACTIVE:dev}
@@ -40,8 +47,10 @@ mybatis-plus:
 
 srm:
   agent:
-    # Redis 短期记忆窗口（最近 N 条消息），长期记忆在 PG srm_agent_message 表
-    history-window: ${AGENT_HISTORY_WINDOW:20}
+    # Redis 原始消息窗口：8 轮对话（每轮 user+assistant 共 2 条，共 16 条），满窗口后异步生成滚动摘要
+    history-window: ${AGENT_HISTORY_WINDOW:16}
+    # 滚动摘要最大字符数，避免摘要本身无限膨胀
+    summary-max-chars: ${AGENT_SUMMARY_MAX_CHARS:1000}
   graph-score:
     # 供应商图谱风险评分：HHI 0.5 + graphPageRank 0.3 + LLM 0.2（0~1，越高风险越高）
     hhi-weight: 0.5
@@ -68,10 +77,13 @@ srm:
     # 增量同步失败重试队列：每 30 秒扫一次，指数退避
     retry-interval-ms: 30000
     retry-initial-delay-ms: 15000
-    # 定时对账：每 10 分钟对比 PG 与 Neo4j 的 ID 集合，有差异触发全量同步
-    reconcile-interval-ms: 600000
+    # 定时对账：每天一次，对比 PG 与 Neo4j 的 ID 集合，小差异精准增量修复，大面积缺失才全量兜底
+    reconcile-interval-ms: 86400000
     reconcile-initial-delay-ms: 60000
     reconcile-delete-stale: true
+    # 缺失节点达到“数量 + 比例”双阈值时才兜底 fullSync；小差异走精准增量修复
+    reconcile-full-sync-min-diff: 50
+    reconcile-full-sync-ratio: 0.3
     # Neo4j 健康检查：断开后恢复时触发一次全量同步补偿
     health-check-interval-ms: 30000
     health-check-initial-delay-ms: 15000

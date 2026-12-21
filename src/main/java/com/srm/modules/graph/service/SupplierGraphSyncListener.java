@@ -1,7 +1,7 @@
 package com.srm.modules.graph.service;
 
 import com.srm.config.RabbitMqConfig;
-import com.srm.modules.graph.dto.SupplierGraphSyncMessage;
+import com.srm.modules.supplier.mq.SupplierGraphSyncMessage;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.stereotype.Component;

@@ -7,7 +7,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.srm.common.CacheConstants;
 import com.srm.common.exception.BusinessException;
 import com.srm.modules.graph.service.Neo4jSyncRetryService;
-import com.srm.modules.graph.service.SupplierGraphSyncPublisher;
+import com.srm.modules.supplier.mq.SupplierGraphSyncPublisher;
 import com.srm.modules.graph.service.Neo4jSyncService;
 import com.srm.modules.supplier.dto.SupplierPageDTO;
 import com.srm.modules.supplier.entity.Supplier;
