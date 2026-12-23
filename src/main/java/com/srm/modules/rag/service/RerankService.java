@@ -27,6 +27,8 @@ import java.util.Map;
 @Service
 public class RerankService {
 
+    private static final int LOG_RESPONSE_MAX_LENGTH = 500;
+
     @Value("${srm.rerank.model:qwen3.7-text-rerank}")
     private String model;
 
@@ -43,40 +45,79 @@ public class RerankService {
         if (candidates == null || candidates.isEmpty()) {
             return List.of();
         }
+        int limit = Math.max(0, Math.min(topK, candidates.size()));
+        if (limit == 0) {
+            return List.of();
+        }
         List<String> docs = candidates.stream().map(VectorDocument::content).toList();
 
+        String resp = null;
         try {
             Map<String, Object> body = Map.of(
                     "model", model,
                     "input", Map.of("query", query == null ? "" : query, "documents", docs),
-                    "parameters", Map.of("top_n", Math.min(topK, docs.size()))
+                    "parameters", Map.of("top_n", limit)
             );
 
-            String resp = HttpRequest.post(baseUrl)
-                    .header("Authorization", "Bearer " + apiKey)
-                    .header("Content-Type", "application/json")
-                    .body(JSONUtil.toJsonStr(body))
-                    .timeout(30_000)
-                    .execute()
-                    .body();
-
+            resp = callRerankApi(JSONUtil.toJsonStr(body));
             JSONObject json = JSONUtil.parseObj(resp);
-            JSONArray results = json.getJSONObject("output").getJSONArray("results");
+            JSONObject output = json.getJSONObject("output");
+            JSONArray results = output == null ? null : output.getJSONArray("results");
+            if (results == null || results.isEmpty()) {
+                log.warn("[rerank] 响应缺少有效的 output.results，降级为向量召回顺序 query={}, response={}",
+                        query, abbreviate(resp));
+                return fallback(candidates, limit);
+            }
 
             List<VectorDocument> ranked = new ArrayList<>(results.size());
             for (int i = 0; i < results.size(); i++) {
                 JSONObject r = results.getJSONObject(i);
-                int idx = r.getInt("index");
-                double score = r.getDouble("relevance_score");
+                if (r == null) {
+                    throw new IllegalArgumentException("rerank result is null at position " + i);
+                }
+                Integer idx = r.getInt("index");
+                Double score = r.getDouble("relevance_score");
+                if (idx == null || idx < 0 || idx >= candidates.size() || score == null) {
+                    throw new IllegalArgumentException(
+                            "invalid rerank result at position " + i + ": index=" + idx + ", score=" + score);
+                }
                 VectorDocument d = candidates.get(idx);
                 // 复用 similarity 字段承载 rerank 分数（同为 0~1、越大越相关）
                 ranked.add(new VectorDocument(d.id(), d.content(), d.metadata(), score));
             }
-            return ranked;
+            return ranked.size() > limit ? new ArrayList<>(ranked.subList(0, limit)) : ranked;
         } catch (Exception e) {
-            log.warn("[rerank] 调用失败，降级为向量召回顺序 query={}", query, e);
-            int limit = Math.min(topK, candidates.size());
-            return new ArrayList<>(candidates.subList(0, limit));
+            log.warn("[rerank] 调用失败，降级为向量召回顺序 query={}, error={}, response={}",
+                    query, e.toString(), abbreviate(resp));
+            return fallback(candidates, limit);
         }
+    }
+
+    /**
+     * 调用 DashScope rerank 接口。独立成 protected 方法，便于测试替换网络调用。
+     */
+    protected String callRerankApi(String requestBody) {
+        return HttpRequest.post(baseUrl)
+                .header("Authorization", "Bearer " + apiKey)
+                .header("Content-Type", "application/json")
+                .body(requestBody)
+                .timeout(30_000)
+                .execute()
+                .body();
+    }
+
+    private List<VectorDocument> fallback(List<VectorDocument> candidates, int limit) {
+        return new ArrayList<>(candidates.subList(0, limit));
+    }
+
+    private String abbreviate(String value) {
+        if (value == null || value.isBlank()) {
+            return "<empty>";
+        }
+        String singleLine = value.replaceAll("\\s+", " ").trim();
+        if (singleLine.length() <= LOG_RESPONSE_MAX_LENGTH) {
+            return singleLine;
+        }
+        return singleLine.substring(0, LOG_RESPONSE_MAX_LENGTH) + "...";
     }
 }

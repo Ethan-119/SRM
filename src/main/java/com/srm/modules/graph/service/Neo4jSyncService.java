@@ -167,17 +167,19 @@ public class Neo4jSyncService {
     }
 
     private void syncSupplierNode(Supplier s, Map<String, String> regionCodeMap) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("id", s.getId());
+        params.put("name", s.getSupplierName());
+        params.put("status", STATUS_MAP.getOrDefault(s.getStatus(), "注册"));
+        params.put("statusCode", s.getStatus() == null ? 0 : s.getStatus());
+        params.put("creditLevel", CREDIT_MAP.getOrDefault(s.getQualificationLevel(), "A"));
+        params.put("category", s.getMainCategory() == null ? "" : s.getMainCategory());
+
         graphRepository.write("""
                 MERGE (n:Supplier {id: $id})
                 SET n.name = $name, n.status = $status, n.statusCode = $statusCode,
                     n.creditLevel = $creditLevel, n.mainCategory = $category
-                """, Map.of(
-                "id", s.getId(),
-                "name", s.getSupplierName(),
-                "status", STATUS_MAP.getOrDefault(s.getStatus(), "注册"),
-                "statusCode", s.getStatus() == null ? 0 : s.getStatus(),
-                "creditLevel", CREDIT_MAP.getOrDefault(s.getQualificationLevel(), "A"),
-                "category", s.getMainCategory() == null ? "" : s.getMainCategory()));
+                """, params);
 
         // 先清理旧地域关系，避免供应商变更地区后图谱中残留多条 LOCATED_IN
         graphRepository.write("""
@@ -204,6 +206,7 @@ public class Neo4jSyncService {
                     """, Map.of("id", s.getId(), "name", s.getRegion()));
         }
     }
+
 
     private Map<String, String> loadRegionCodeMap() {
         return dictItemMapper.selectList(

@@ -31,6 +31,7 @@ const input = ref('')
 const sending = ref(false)
 const chatBody = ref(null)
 let streamController = null
+let historyLoadSeq = 0
 
 const activeSession = computed(() => sessions.value.find((s) => s.id === activeId.value))
 
@@ -41,10 +42,13 @@ function scrollBottom() {
 }
 
 async function loadHistoryFor(sessionId) {
+  const seq = ++historyLoadSeq
   messages.value = []
   if (!sessionId) return
   try {
     const list = await fetchHistory(sessionId)
+    // 快速切换会话时，忽略已经过期的历史响应，避免把旧会话消息显示到当前会话
+    if (seq !== historyLoadSeq || activeId.value !== sessionId) return
     messages.value = (Array.isArray(list) ? list : []).map((m) => {
       if (m.role === 'assistant') {
         const parsed = parseCharts(m.content)
@@ -59,25 +63,36 @@ async function loadHistoryFor(sessionId) {
 }
 
 function switchSession(id) {
+  if (!id || sending.value) return
   activeId.value = id
   localStorage.setItem(ACTIVE_KEY, id)
   loadHistoryFor(id)
 }
 
 function newSession() {
+  if (sending.value) return
   const s = generateSession()
   sessions.value.unshift(s)
   saveSessions(sessions.value)
   switchSession(s.id)
 }
 
-function deleteSession(id) {
+async function deleteSession(id) {
+  if (sending.value || !id) return
   const idx = sessions.value.findIndex((s) => s.id === id)
   if (idx === -1) return
-  sessions.value.splice(idx, 1)
-  saveSessions(sessions.value)
-  clearHistory(id).catch(() => {})
+  try {
+    await clearHistory(id)
+  } catch (e) {
+    console.warn('删除对话失败:', e.message || e)
+    return
+  }
 
+  const currentIdx = sessions.value.findIndex((s) => s.id === id)
+  if (currentIdx !== -1) {
+    sessions.value.splice(currentIdx, 1)
+    saveSessions(sessions.value)
+  }
   if (id === activeId.value) {
     if (sessions.value.length > 0) {
       switchSession(sessions.value[0].id)
@@ -86,6 +101,17 @@ function deleteSession(id) {
       localStorage.removeItem(ACTIVE_KEY)
       messages.value = []
     }
+  }
+}
+
+async function parseStreamError(resp) {
+  const text = await resp.text().catch(() => '')
+  if (!text) return 'AI 服务暂时不可用，请稍后重试'
+  try {
+    const body = JSON.parse(text)
+    return body.message || body.msg || text.slice(0, 200)
+  } catch {
+    return text.slice(0, 200)
   }
 }
 
@@ -108,12 +134,19 @@ async function send() {
   try {
     streamController = new AbortController()
     const resp = await sendMessageStream(text, activeId.value, streamController.signal)
+    if (!resp.ok) {
+      throw new Error(await parseStreamError(resp))
+    }
+    if (!resp.body) {
+      throw new Error('AI 服务暂时不可用，请稍后重试')
+    }
     const reader = resp.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
+    let doneReceived = false
     const aiMsg = messages.value[messages.value.length - 1]
 
-    while (true) {
+    while (!doneReceived) {
       const { done, value } = await reader.read()
       if (done) break
       buffer += decoder.decode(value, { stream: true })
@@ -123,7 +156,10 @@ async function send() {
         if (!line.startsWith('data: ')) continue
         try {
           const json = JSON.parse(line.slice(6))
-          if (json.done) break
+          if (json.done) {
+            doneReceived = true
+            break
+          }
           if (json.content) {
             aiMsg.content += json.content
             scrollBottom()
@@ -141,9 +177,9 @@ async function send() {
       aiMsg.content = '抱歉，AI 助手未生成回复，请稍后重试或换个方式提问。'
       aiMsg.error = true
     }
-  } catch {
+  } catch (err) {
     const aiMsg = messages.value[messages.value.length - 1]
-    aiMsg.content = aiMsg.content || '抱歉，AI 助手暂时不可用，请稍后重试。'
+    aiMsg.content = aiMsg.content || err?.message || '抱歉，AI 助手暂时不可用，请稍后重试。'
     aiMsg.streaming = false
     aiMsg.error = true
   } finally {
@@ -155,36 +191,98 @@ async function send() {
 
 function renderMarkdown(text) {
   if (!text) return ''
-  const lines = text.split('\n')
+  const lines = String(text).replace(/\r\n/g, '\n').split('\n')
   const blocks = []
   let i = 0
   while (i < lines.length) {
-    // 识别 markdown 表格：当前行是表格行，且下一行是分隔行
-    if (isTableRow(lines[i]) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+    const raw = lines[i]
+    const line = raw.trim()
+
+    if (!line) {
+      i++
+      continue
+    }
+
+    // Markdown 表格：当前行是表格行，下一行是分隔行
+    if (isTableRow(line) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
       const tableLines = []
       while (i < lines.length && isTableRow(lines[i])) {
         tableLines.push(lines[i])
         i++
       }
       blocks.push(renderTable(tableLines))
-    } else {
-      blocks.push(renderInline(lines[i]))
-      i++
+      continue
     }
+
+    // 标题：# ~ ######
+    const heading = line.match(/^(#{1,6})\s*(.+)$/)
+    if (heading) {
+      const level = heading[1].length
+      blocks.push(`<h${level} class="md-heading md-h${level}">${renderInline(heading[2])}</h${level}>`)
+      i++
+      continue
+    }
+
+    // 分隔线
+    if (/^(\*\*\*|---|___)$/.test(line)) {
+      blocks.push('<hr class="md-hr">')
+      i++
+      continue
+    }
+
+    // 无序列表
+    if (/^[-*+]\s+/.test(line)) {
+      const items = []
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${renderInline(lines[i].trim().replace(/^[-*+]\s+/, ''))}</li>`)
+        i++
+      }
+      blocks.push(`<ul class="md-list">${items.join('')}</ul>`)
+      continue
+    }
+
+    // 有序列表
+    if (/^\d+[.)]\s+/.test(line)) {
+      const items = []
+      while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${renderInline(lines[i].trim().replace(/^\d+[.)]\s+/, ''))}</li>`)
+        i++
+      }
+      blocks.push(`<ol class="md-list">${items.join('')}</ol>`)
+      continue
+    }
+
+    // 引用
+    if (line.startsWith('>')) {
+      const quoteLines = []
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        quoteLines.push(renderInline(lines[i].trim().replace(/^>\s?/, '')))
+        i++
+      }
+      blocks.push(`<blockquote class="md-blockquote">${quoteLines.join('<br>')}</blockquote>`)
+      continue
+    }
+
+    blocks.push(`<p class="md-p">${renderInline(line)}</p>`)
+    i++
   }
-  return blocks.join('<br>')
+  return blocks.join('')
 }
 
 function escapeHtml(s) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-// 行内渲染：转义 + 加粗 + 行内代码 + 无序列表（- 或 *）
+// 行内渲染：转义 + 行内代码 + 粗体/斜体，并清理未配对的 Markdown 标记
 function renderInline(s) {
-  let r = escapeHtml(s)
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-  r = r.replace(/^\s*[-*]\s+(.+)$/, '· $1')
+  let r = escapeHtml(String(s ?? ''))
+  r = r.replace(/`([^`]+)`/g, '<code>$1</code>')
+  r = r.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+  r = r.replace(/___(.+?)___/g, '<strong><em>$1</em></strong>')
+  r = r.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+  r = r.replace(/__(.+?)__/g, '<strong>$1</strong>')
+  r = r.replace(/\*([^*\n]+?)\*/g, '<em>$1</em>')
+  r = r.replace(/\*{2,}/g, '')
   return r
 }
 
@@ -275,11 +373,49 @@ function buildChartOption(spec) {
     }
     case 'radar': {
       const indicators = (spec.indicators || []).map((n) => ({ name: n, max: 100 }))
+      const palette = [
+        { line: '#0f766e', area: 'rgba(15,118,110,0.18)' },
+        { line: '#d97706', area: 'rgba(217,119,6,0.18)' },
+        { line: '#2563eb', area: 'rgba(37,99,235,0.16)' },
+        { line: '#c24155', area: 'rgba(194,65,85,0.16)' },
+        { line: '#7c6f9a', area: 'rgba(124,111,154,0.16)' },
+        { line: '#23845f', area: 'rgba(35,132,95,0.16)' },
+      ]
+      const seriesData = (spec.series || []).map((s, i) => {
+        const color = palette[i % palette.length]
+        return {
+          value: s.values || [],
+          name: s.name || `供应商${i + 1}`,
+          symbol: 'circle',
+          symbolSize: 4,
+          areaStyle: { color: color.area },
+          lineStyle: { color: color.line, width: 2 },
+          itemStyle: { color: color.line },
+        }
+      })
+      const showLegend = seriesData.length > 1
       return {
         backgroundColor: 'transparent',
+        tooltip: {
+          trigger: 'item',
+          backgroundColor: '#ffffff',
+          borderColor: 'rgba(27,48,41,0.12)',
+          textStyle: { color: '#1d2b26' },
+        },
+        legend: showLegend
+          ? {
+              bottom: 0,
+              type: 'scroll',
+              data: seriesData.map((s) => s.name),
+              textStyle: { color: '#62716b' },
+              itemWidth: 14,
+              itemHeight: 8,
+            }
+          : { show: false },
         radar: {
           indicator: indicators,
-          radius: '62%',
+          radius: showLegend ? '56%' : '62%',
+          center: ['50%', showLegend ? '43%' : '50%'],
           splitNumber: 4,
           axisName: { color: '#62716b' },
           splitLine: { lineStyle: { color: 'rgba(27,48,41,0.12)' } },
@@ -289,13 +425,8 @@ function buildChartOption(spec) {
         series: [
           {
             type: 'radar',
-            data: (spec.series || []).map((s) => ({
-              value: s.values || [],
-              name: s.name || '',
-              areaStyle: { color: 'rgba(15,118,110,0.16)' },
-              lineStyle: { color: '#0f766e', width: 2 },
-              itemStyle: { color: '#0f766e' },
-            })),
+            data: seriesData,
+            emphasis: { lineStyle: { width: 3 }, areaStyle: { opacity: 0.25 } },
           },
         ],
       }
@@ -366,6 +497,10 @@ onMounted(() => {
     loadHistoryFor(activeId.value)
   } else if (sessions.value.length > 0) {
     switchSession(sessions.value[0].id)
+  } else {
+    activeId.value = ''
+    localStorage.removeItem(ACTIVE_KEY)
+    messages.value = []
   }
 })
 
@@ -385,7 +520,7 @@ onBeforeUnmount(() => {
       <aside class="agent-sidebar">
         <div class="sidebar-head">
           <h2>对话记录</h2>
-          <button type="button" class="btn" @click="newSession">新建对话</button>
+          <button type="button" class="btn" :disabled="sending" @click="newSession">新建对话</button>
         </div>
         <div class="session-list">
           <div v-if="sessions.length === 0" class="session-empty">
@@ -667,6 +802,58 @@ onBeforeUnmount(() => {
   border: 1px solid var(--card-border);
   box-shadow: var(--shadow-sm);
   border-bottom-left-radius: 4px;
+}
+/* Markdown rendered inside v-html */
+.chat-msg-bubble :deep(.md-p) {
+  margin: 0.22rem 0;
+  line-height: 1.72;
+}
+
+.chat-msg-bubble :deep(.md-heading) {
+  margin: 0.72rem 0 0.32rem;
+  color: var(--text);
+  font-weight: 700;
+  line-height: 1.38;
+}
+
+.chat-msg-bubble :deep(.md-h1) {
+  font-size: 1.12rem;
+}
+
+.chat-msg-bubble :deep(.md-h2) {
+  font-size: 1.02rem;
+}
+
+.chat-msg-bubble :deep(.md-h3),
+.chat-msg-bubble :deep(.md-h4),
+.chat-msg-bubble :deep(.md-h5),
+.chat-msg-bubble :deep(.md-h6) {
+  font-size: 0.94rem;
+}
+
+.chat-msg-bubble :deep(.md-list) {
+  margin: 0.25rem 0 0.55rem 1.15rem;
+  padding: 0;
+  line-height: 1.72;
+}
+
+.chat-msg-bubble :deep(.md-list li) {
+  margin: 0.16rem 0;
+}
+
+.chat-msg-bubble :deep(.md-blockquote) {
+  margin: 0.45rem 0;
+  padding: 0.38rem 0.7rem;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  background: var(--accent-soft);
+  color: var(--muted);
+}
+
+.chat-msg-bubble :deep(.md-hr) {
+  margin: 0.72rem 0;
+  border: 0;
+  border-top: 1px solid var(--card-border);
 }
 
 .chat-msg.error .chat-msg-bubble {

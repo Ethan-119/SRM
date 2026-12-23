@@ -1,34 +1,34 @@
 package com.srm.modules.rag.pipeline;
 
-import com.srm.modules.graph.repository.GraphRepository;
 import com.srm.modules.rag.service.RagDocumentService;
 import com.srm.modules.rag.service.RerankService;
+import com.srm.modules.rag.service.StructuredPriceRanker;
+import com.srm.modules.rag.service.SupplierEligibilityService;
+import com.srm.modules.rag.service.SupplierRiskService;
 import com.srm.modules.rag.vo.LayerHit;
+import com.srm.modules.rag.vo.RagDocumentMetadata;
 import com.srm.modules.rag.vo.RagRetrievalResult;
+import com.srm.modules.rag.vo.RagSearchFilter;
 import com.srm.modules.rag.vo.RetrievalTrace;
 import com.srm.modules.rag.vo.VectorDocument;
 import com.srm.modules.rag.vo.VectorHit;
-import org.neo4j.driver.Record;
 import org.springframework.beans.factory.annotation.Value;
 
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * 混合检索管道模板（Template Method）。
+ * RAG 检索管道模板。
  *
- * <p>骨架固定为三层：向量召回 → Neo4j 合规过滤 → rerank 精排；
- * 其中向量召回是所有模式都执行的「不变步骤」，图过滤与精排是两个「钩子步骤」，
- * 由子类覆写 {@link #isGraphEnabled()} / {@link #isRerankEnabled()} 决定是否开启。</p>
+ * <p>统一主链路：查询意图识别 → 前置合规过滤（条件）→ pgvector 召回 →
+ * Neo4j 隐性风险分析（条件）→ 结构化价格排序 / rerank → Top-K。</p>
  *
- * <p>真实实现（{@link #applyGraphFilter} / {@link #applyRerank}）放在基类共享，
- * 因为「图过滤」被 FULL 与 NO_RERANK 共用、「精排」被 FULL 与 NO_GRAPH 共用，
- * 下沉到子类会重复。分层 trace 的组装也统一收口在 {@link #execute}，子类不接触 trace。</p>
+ * <p>状态和资质过滤在 PostgreSQL 规则层完成，Neo4j 不再重复做资质过滤，
+ * 只负责候选供应商的隐性风险和多跳关系分析。</p>
  */
 public abstract class AbstractRetrievalPipeline {
 
@@ -36,33 +36,40 @@ public abstract class AbstractRetrievalPipeline {
     protected int vectorTopK;
 
     protected final RagDocumentService ragDocumentService;
-    protected final GraphRepository graphRepository;
     protected final RerankService rerankService;
+    protected final QueryIntentClassifier queryIntentClassifier;
+    protected final SupplierEligibilityService supplierEligibilityService;
+    protected final SupplierRiskService supplierRiskService;
+    protected final StructuredPriceRanker structuredPriceRanker;
 
     protected AbstractRetrievalPipeline(RagDocumentService ragDocumentService,
-                                        GraphRepository graphRepository,
-                                        RerankService rerankService) {
+                                        RerankService rerankService,
+                                        QueryIntentClassifier queryIntentClassifier,
+                                        SupplierEligibilityService supplierEligibilityService,
+                                        SupplierRiskService supplierRiskService,
+                                        StructuredPriceRanker structuredPriceRanker) {
         this.ragDocumentService = ragDocumentService;
-        this.graphRepository = graphRepository;
         this.rerankService = rerankService;
+        this.queryIntentClassifier = queryIntentClassifier;
+        this.supplierEligibilityService = supplierEligibilityService;
+        this.supplierRiskService = supplierRiskService;
+        this.structuredPriceRanker = structuredPriceRanker;
     }
 
-    /** 生产入口：只取最终 top-K 文档，不关心分层 trace。 */
-    public final List<VectorDocument> retrieve(String query, int topK) {
-        return execute(query, topK).documents();
-    }
 
     /**
-     * 评测入口（骨架）：按钩子开关跑完整链路，返回最终文档 + 分层 trace。
-     * 各层耗时与中间输出都在此统一记录，用于评测归因（定位错在哪一层）。
+     * 评测入口：按钩子开关跑完整链路，返回最终文档 + 分层 trace。
      */
     public final RagRetrievalResult execute(String query, int topK) {
         RetrievalTrace trace = new RetrievalTrace();
         Map<String, Long> lat = new LinkedHashMap<>();
+        QueryIntent intent = queryIntentClassifier.classify(query);
+        trace.setQueryIntent(intent.name());
 
-        // 1. 向量召回（不变步骤，所有模式都执行）
+        // 1. 前置合规过滤 + pgvector 语义召回
         long t0 = System.nanoTime();
-        RagDocumentService.SearchResult searchResult = ragDocumentService.searchWithHits(query, vectorTopK);
+        RagSearchFilter searchFilter = buildSearchFilter(intent, trace);
+        RagDocumentService.SearchResult searchResult = ragDocumentService.searchWithHits(query, vectorTopK, searchFilter);
         lat.put("vector", ms(t0));
         trace.setVectorRawHits(toLayerHits(searchResult.hits()));
 
@@ -72,28 +79,41 @@ public abstract class AbstractRetrievalPipeline {
             return new RagRetrievalResult(List.of(), trace);
         }
 
-        // 2. Neo4j 合规过滤（钩子步骤）
-        List<VectorDocument> compliant = candidates;
-        if (isGraphEnabled()) {
+        // 2. Neo4j 隐性风险分析：只检查候选供应商，不再做资质/状态过滤
+        List<VectorDocument> afterRisk = candidates;
+        if (isGraphEnabled() && queryIntentClassifier.requiresRiskAnalysis(intent)) {
             long t1 = System.nanoTime();
-            GraphFilterResult g = applyGraphFilter(candidates);
-            compliant = g.documents();
+            RiskFilterResult riskResult = applyRiskAnalysis(candidates);
+            afterRisk = riskResult.documents();
             lat.put("graph", ms(t1));
-            trace.setFilterInvalidNames(g.invalidNames());
-            trace.setFilterDroppedDocIds(g.droppedDocIds());
+            trace.setFilterDroppedDocIds(riskResult.droppedDocIds());
+
+            trace.setRiskCheckedSupplierIds(riskResult.checkedSupplierIds());
+            trace.setRiskDroppedSupplierIds(riskResult.droppedSupplierIds());
+            trace.setSupplierRiskScores(riskResult.riskScores());
         } else {
             lat.put("graph", 0L);
         }
 
-        // 3. rerank 精排（钩子步骤）
+        if (afterRisk.isEmpty()) {
+            trace.setLayerLatencyMs(lat);
+            return new RagRetrievalResult(List.of(), trace);
+        }
+
+        // 3. 最终排序：价格类走结构化排序，其余语义查询按开关使用 rerank
         List<VectorDocument> finalDocs;
-        if (isRerankEnabled()) {
+        if (isStructuredRankingEnabled() && queryIntentClassifier.requiresPriceRanking(intent)) {
             long t2 = System.nanoTime();
-            finalDocs = applyRerank(query, compliant, topK);
+            finalDocs = structuredPriceRanker.rank(afterRisk, topK);
+            lat.put("rerank", ms(t2));
+            trace.setRerankHits(toLayerHitsFromDocs(finalDocs));
+        } else if (isRerankEnabled()) {
+            long t2 = System.nanoTime();
+            finalDocs = rerankService.rerank(query, afterRisk, topK);
             lat.put("rerank", ms(t2));
             trace.setRerankHits(toLayerHitsFromDocs(finalDocs));
         } else {
-            finalDocs = limit(compliant, topK);
+            finalDocs = limit(afterRisk, topK);
             lat.put("rerank", 0L);
         }
 
@@ -101,43 +121,74 @@ public abstract class AbstractRetrievalPipeline {
         return new RagRetrievalResult(finalDocs, trace);
     }
 
-    // ==================== 钩子：子类覆写开启哪层 ====================
+    // ==================== 钩子：子类覆写开启哪一层 ====================
 
-    /** 是否开启 Neo4j 合规过滤。默认关，由子类覆写。 */
+    /** 是否启用 PostgreSQL 供应商状态/资质前置过滤。 */
+    protected boolean isEligibilityFilterEnabled() {
+        return false;
+    }
+
+    /** 是否启用 Neo4j 候选供应商隐性风险分析。 */
     protected boolean isGraphEnabled() {
         return false;
     }
 
-    /** 是否开启 rerank 精排。默认关，由子类覆写。 */
+    /** 是否启用价格类查询的结构化排序。 */
+    protected boolean isStructuredRankingEnabled() {
+        return false;
+    }
+
+    /** 是否启用语义 rerank（价格类查询始终走结构化排序）。 */
     protected boolean isRerankEnabled() {
         return false;
     }
 
-    // ==================== 真实实现（共享） ====================
+    // ==================== 阶段实现 ====================
 
-    /** Neo4j 合规过滤：剔除提到「不合规供应商」的文档；过滤后为空则回退全部。 */
-    protected GraphFilterResult applyGraphFilter(List<VectorDocument> candidates) {
-        Set<String> mentionedNames = extractMentionedSupplierNames(candidates);
-        List<String> invalidNames = new ArrayList<>();
-        List<VectorDocument> compliant = candidates;
-        if (!mentionedNames.isEmpty()) {
-            Set<String> validNames = filterValidActiveSuppliers(mentionedNames);
-            Set<String> invalidSet = new HashSet<>(mentionedNames);
-            invalidSet.removeAll(validNames);
-            List<VectorDocument> filtered = candidates.stream()
-                    .filter(d -> !containsAny(d.content(), invalidSet))
-                    .toList();
-            if (!filtered.isEmpty()) {
-                compliant = filtered;
-            }
-            invalidNames.addAll(invalidSet);
+    private RagSearchFilter buildSearchFilter(QueryIntent intent, RetrievalTrace trace) {
+        if (!isEligibilityFilterEnabled() || !queryIntentClassifier.requiresEligibilityFilter(intent)) {
+            return RagSearchFilter.none();
         }
-        return new GraphFilterResult(compliant, droppedIds(candidates, compliant), invalidNames);
+        Set<Long> eligibleSupplierIds = supplierEligibilityService.findEligibleSupplierIds();
+        trace.setEligibleSupplierCount(eligibleSupplierIds.size());
+        // 报价/推荐场景只需要供应关系与供应商档案，不召回证书文档
+        return new RagSearchFilter(eligibleSupplierIds, Set.of("supply", "supplier"));
     }
 
-    /** 交叉编码器精排。 */
-    protected List<VectorDocument> applyRerank(String query, List<VectorDocument> candidates, int topK) {
-        return rerankService.rerank(query, candidates, topK);
+    private RiskFilterResult applyRiskAnalysis(List<VectorDocument> candidates) {
+        Map<String, Long> docSupplierIds = new LinkedHashMap<>();
+        Set<Long> supplierIds = new LinkedHashSet<>();
+        for (VectorDocument doc : candidates) {
+            Long supplierId = RagDocumentMetadata.supplierId(doc);
+            if (supplierId != null) {
+                docSupplierIds.put(doc.id(), supplierId);
+                supplierIds.add(supplierId);
+            }
+        }
+        if (supplierIds.isEmpty()) {
+            return new RiskFilterResult(candidates, List.of(), List.of(), List.of(), Map.of());
+        }
+
+        Map<Long, Double> scores = supplierRiskService.scoreSuppliers(supplierIds);
+        Set<Long> highRiskSupplierIds = new LinkedHashSet<>();
+        for (Long supplierId : supplierIds) {
+            if (supplierRiskService.isHighRisk(scores.get(supplierId))) {
+                highRiskSupplierIds.add(supplierId);
+            }
+        }
+
+        List<VectorDocument> safeDocs = new ArrayList<>();
+        List<String> droppedDocIds = new ArrayList<>();
+        for (VectorDocument doc : candidates) {
+            Long supplierId = docSupplierIds.get(doc.id());
+            if (supplierId != null && highRiskSupplierIds.contains(supplierId)) {
+                droppedDocIds.add(doc.id());
+            } else {
+                safeDocs.add(doc);
+            }
+        }
+        return new RiskFilterResult(safeDocs, new ArrayList<>(supplierIds),
+                new ArrayList<>(highRiskSupplierIds), droppedDocIds, scores);
     }
 
     // ==================== 辅助 ====================
@@ -159,20 +210,6 @@ public abstract class AbstractRetrievalPipeline {
         return list;
     }
 
-    private List<String> droppedIds(List<VectorDocument> before, List<VectorDocument> after) {
-        Set<String> afterIds = new HashSet<>();
-        for (VectorDocument d : after) {
-            afterIds.add(d.id());
-        }
-        List<String> dropped = new ArrayList<>();
-        for (VectorDocument d : before) {
-            if (!afterIds.contains(d.id())) {
-                dropped.add(d.id());
-            }
-        }
-        return dropped;
-    }
-
     private List<VectorDocument> limit(List<VectorDocument> docs, int topK) {
         if (docs.size() <= topK) {
             return docs;
@@ -184,55 +221,10 @@ public abstract class AbstractRetrievalPipeline {
         return (System.nanoTime() - startNano) / 1_000_000;
     }
 
-    /** 提取文档内容中出现的所有供应商名称。 */
-    private Set<String> extractMentionedSupplierNames(List<VectorDocument> docs) {
-        List<Record> records = graphRepository.query("MATCH (s:Supplier) RETURN s.name AS name");
-        Set<String> mentioned = new HashSet<>();
-        for (Record record : records) {
-            String name = record.get("name").asString();
-            for (VectorDocument doc : docs) {
-                if (doc.content() != null && doc.content().contains(name)) {
-                    mentioned.add(name);
-                    break;
-                }
-            }
-        }
-        return mentioned;
-    }
-
-    /** 只保留「已准入 / 合作中」且无过期资质的供应商。 */
-    private Set<String> filterValidActiveSuppliers(Set<String> names) {
-        String cypher = """
-                MATCH (s:Supplier)
-                WHERE s.name IN $names AND s.status IN ['已准入', '合作中']
-                OPTIONAL MATCH (s)-[:CERTIFIED_WITH]->(c:Cert)
-                WITH s, collect(c.status) AS certStatuses
-                WHERE none(st IN certStatuses WHERE st = '过期')
-                RETURN s.name AS name
-                """;
-        List<Record> records = graphRepository.query(cypher, Map.of("names", new ArrayList<>(names)));
-        Set<String> valid = new HashSet<>();
-        for (Record record : records) {
-            valid.add(record.get("name").asString());
-        }
-        return valid;
-    }
-
-    private boolean containsAny(String content, Collection<String> names) {
-        if (content == null || names.isEmpty()) {
-            return false;
-        }
-        for (String name : names) {
-            if (content.contains(name)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** 图过滤结果：过滤后文档 + 被剔除的文档 ID + 触发剔除的不合规供应商名。 */
-    public record GraphFilterResult(List<VectorDocument> documents,
+    private record RiskFilterResult(List<VectorDocument> documents,
+                                    List<Long> checkedSupplierIds,
+                                    List<Long> droppedSupplierIds,
                                     List<String> droppedDocIds,
-                                    List<String> invalidNames) {
+                                    Map<Long, Double> riskScores) {
     }
 }

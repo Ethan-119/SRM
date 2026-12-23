@@ -13,7 +13,8 @@ const concMaterial = ref('冷轧钢板')
 const concentration = ref(null)
 const concLoading = ref(false)
 const concError = ref('')
-const concSearched = ref(false)
+const concNoData = ref(false)
+const concSearchedTerm = ref('')
 
 // —— 供应商综合评分 ——
 const scoreSupplierId = ref('')
@@ -34,13 +35,25 @@ const riskLoading = ref(false)
 const riskError = ref('')
 
 async function loadConcentration() {
-  if (!concMaterial.value.trim()) return
+  const keyword = concMaterial.value.trim()
+  if (!keyword) {
+    concError.value = '请输入具体物料名称，例如：冷轧钢板、STM32单片机、光纤跳线。'
+    concentration.value = null
+    concNoData.value = false
+    return
+  }
   concLoading.value = true
   concError.value = ''
-  concSearched.value = true
+  concNoData.value = false
+  concSearchedTerm.value = keyword
+  concentration.value = null
   try {
-    const list = await fetchConcentration(concMaterial.value.trim())
-    concentration.value = Array.isArray(list) && list.length ? list[0] : null
+    const list = await fetchConcentration(keyword)
+    if (Array.isArray(list) && list.length) {
+      concentration.value = list[0]
+    } else {
+      concNoData.value = true
+    }
   } catch (e) {
     concError.value = e.message || '加载失败'
     concentration.value = null
@@ -179,19 +192,31 @@ const categoryOption = computed(() => {
   return {
     backgroundColor: 'transparent',
     color: ['#0f766e', '#d97706', '#2f9e75', '#7c6f9a', '#c24155', '#4c8aa8'],
-    tooltip: { trigger: 'item', backgroundColor: '#ffffff', borderColor: 'rgba(27,48,41,0.12)', textStyle: { color: '#1d2b26' } },
-    legend: { bottom: 0, textStyle: { color: '#62716b' } },
+    tooltip: {
+      trigger: 'item',
+      backgroundColor: '#ffffff',
+      borderColor: 'rgba(27,48,41,0.12)',
+      textStyle: { color: '#1d2b26' },
+      formatter: '{b}<br/>{c} 笔（{d}%）',
+    },
+    legend: { show: false },
     series: [
       {
         type: 'pie',
-        radius: ['42%', '68%'],
-        center: ['50%', '46%'],
+        radius: ['48%', '74%'],
+        center: ['50%', '50%'],
         data: profile.value.categoryCoverage.map((c) => ({
           name: c.material,
           value: c.count,
         })),
-        label: { color: '#62716b' },
+        label: { show: false },
+        labelLine: { show: false },
         itemStyle: { borderColor: '#ffffff', borderWidth: 2 },
+        emphasis: {
+          scale: true,
+          scaleSize: 6,
+          itemStyle: { borderColor: '#ffffff', borderWidth: 3 },
+        },
       },
     ],
   }
@@ -202,29 +227,39 @@ const bargainingOption = computed(() => {
   const b = profile.value.bargaining
   return {
     backgroundColor: 'transparent',
-    tooltip: { trigger: 'axis', backgroundColor: '#ffffff', borderColor: 'rgba(27,48,41,0.12)', textStyle: { color: '#1d2b26' } },
-    legend: { top: 0, textStyle: { color: '#62716b' } },
-    grid: { left: 50, right: 20, top: 36, bottom: 40 },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: '#ffffff',
+      borderColor: 'rgba(27,48,41,0.12)',
+      textStyle: { color: '#1d2b26' },
+    },
+    legend: { show: false },
+    grid: { left: 20, right: 20, top: 20, bottom: 20 },
     xAxis: {
       type: 'category',
       data: b.map((x) => x.materialName),
-      axisLabel: { color: '#62716b', interval: 0 },
+      axisLabel: { show: false },
+      axisTick: { show: false },
+      axisLine: { lineStyle: { color: 'rgba(27,48,41,0.12)' } },
     },
     yAxis: {
       type: 'value',
-      axisLabel: { color: '#62716b' },
+      axisLabel: { show: false },
       splitLine: { lineStyle: { color: 'rgba(27,48,41,0.10)' } },
     },
     series: [
       {
         name: '我的采购价',
         type: 'bar',
+        barMaxWidth: 26,
         data: b.map((x) => x.myPrice),
         itemStyle: { color: '#0f766e', borderRadius: [4, 4, 0, 0] },
       },
       {
         name: '市场均价',
         type: 'bar',
+        barMaxWidth: 26,
         data: b.map((x) => x.marketPrice),
         itemStyle: { color: '#d97706', borderRadius: [4, 4, 0, 0] },
       },
@@ -259,8 +294,8 @@ onMounted(() => {
         </div>
         <div class="search-bar">
           <div class="search-field">
-            <label>物料名称</label>
-            <input v-model="concMaterial" placeholder="如：冷轧钢板" @keyup.enter="loadConcentration" />
+            <label>具体物料名称</label>
+            <input v-model="concMaterial" placeholder="如：冷轧钢板、STM32单片机、光纤跳线" @keyup.enter="loadConcentration" />
           </div>
           <button type="button" class="btn" :disabled="concLoading" @click="loadConcentration">
             分析
@@ -274,12 +309,15 @@ onMounted(() => {
             <span class="stat-chip">风险等级：<b>{{ concentration.riskLevel }}</b></span>
           </div>
         </div>
-        <div v-else-if="concSearched" class="msg">
-          未找到物料「{{ concMaterial }}」的供应数据。请确认物料名称是否正确。
+        <div v-else-if="concNoData" class="empty-state">
+          <span class="emoji">🔍</span>
+          未找到物料「{{ concSearchedTerm }}」的供应数据。
+          <br />
+          请确认输入的是具体物料名称，例如：冷轧钢板、STM32单片机、光纤跳线；品类名（如“电子元器件”）不会直接作为物料查询。
         </div>
         <div v-else class="empty-state">
           <span class="emoji">📊</span>
-          输入物料名称后点击「分析」查看集中度风险。
+          输入具体物料名称后点击「分析」查看集中度风险。
         </div>
       </section>
 

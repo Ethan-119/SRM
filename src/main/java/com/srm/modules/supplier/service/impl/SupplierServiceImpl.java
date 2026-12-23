@@ -9,6 +9,9 @@ import com.srm.common.exception.BusinessException;
 import com.srm.modules.graph.service.Neo4jSyncRetryService;
 import com.srm.modules.supplier.mq.SupplierGraphSyncPublisher;
 import com.srm.modules.graph.service.Neo4jSyncService;
+import com.srm.modules.rag.dto.RagDocumentDTO;
+import com.srm.modules.rag.mq.RagDocumentSyncPublisher;
+import com.srm.modules.rag.service.RagDocumentFactory;
 import com.srm.modules.supplier.dto.SupplierPageDTO;
 import com.srm.modules.supplier.entity.Supplier;
 import com.srm.modules.supplier.mapper.SupplierMapper;
@@ -44,6 +47,8 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
     private final Neo4jSyncService neo4jSyncService;
     private final Neo4jSyncRetryService neo4jSyncRetryService;
     private final SupplierGraphSyncPublisher supplierGraphSyncPublisher;
+    private final RagDocumentSyncPublisher ragDocumentSyncPublisher;
+    private final RagDocumentFactory ragDocumentFactory;
 
     private static final Random TTL_RANDOM = new Random();
 
@@ -132,6 +137,7 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
                 if (!ids.isEmpty()) {
                     supplierGraphSyncPublisher.publishUpsert(ids);
                 }
+                publishSupplierRagUpsert(entity);
             });
         }
         return ok;
@@ -162,6 +168,7 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
         afterCommit(() -> {
             if (!ids.isEmpty()) {
                 supplierGraphSyncPublisher.publishUpsert(ids);
+                suppliers.forEach(this::publishSupplierRagUpsert);
             }
         });
         return ids.size();
@@ -180,6 +187,9 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
             if (graphFieldsChanged(before, after)) {
                 syncSupplierSafely(entity.getId());
             }
+            if (ragFieldsChanged(before, after)) {
+                afterCommit(() -> publishSupplierRagUpsert(after));
+            }
         }
         return ok;
     }
@@ -189,7 +199,13 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
         boolean ok = super.removeById(id);
         if (ok) {
             deleteCache(id);
-            deleteSupplierSafely(asLong(id));
+            Long supplierId = asLong(id);
+            deleteSupplierSafely(supplierId);
+            afterCommit(() -> {
+                if (supplierId != null) {
+                    ragDocumentSyncPublisher.publishDelete("supplier-" + supplierId);
+                }
+            });
         }
         return ok;
     }
@@ -224,6 +240,28 @@ public class SupplierServiceImpl extends ServiceImpl<SupplierMapper, Supplier> i
         }
     }
 
+    /** 判断是否修改了进入 RAG 文档正文的字段。 */
+    boolean ragFieldsChanged(Supplier before, Supplier after) {
+        if (before == null || after == null) {
+            return before != after;
+        }
+        return !Objects.equals(before.getSupplierName(), after.getSupplierName())
+                || !Objects.equals(before.getSupplierCode(), after.getSupplierCode())
+                || !Objects.equals(before.getStatus(), after.getStatus())
+                || !Objects.equals(before.getQualificationLevel(), after.getQualificationLevel())
+                || !Objects.equals(before.getRegion(), after.getRegion())
+                || !Objects.equals(before.getMainCategory(), after.getMainCategory())
+                || !Objects.equals(before.getAddress(), after.getAddress())
+                || !Objects.equals(before.getRemark(), after.getRemark());
+    }
+
+    private void publishSupplierRagUpsert(Supplier supplier) {
+        if (supplier == null || supplier.getId() == null) {
+            return;
+        }
+        RagDocumentDTO doc = ragDocumentFactory.supplierDoc(supplier);
+        ragDocumentSyncPublisher.publishUpsert(doc);
+    }
     /** 判断是否修改了实际写入 Neo4j 的字段。 */
     boolean graphFieldsChanged(Supplier before, Supplier after) {
         if (before == null || after == null) {

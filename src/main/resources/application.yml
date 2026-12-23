@@ -30,7 +30,7 @@ spring:
       api-key: ${DASHSCOPE_API_KEY:}
       chat:
         options:
-          model: ${AI_CHAT_MODEL:qwen3.7-flash}
+          model: ${AI_CHAT_MODEL:qwen3.8-flash}
       embedding:
         options:
           model: ${AI_EMBEDDING_MODEL:text-embedding-v4}
@@ -49,14 +49,19 @@ srm:
   agent:
     # Redis 原始消息窗口：8 轮对话（每轮 user+assistant 共 2 条，共 16 条），满窗口后异步生成滚动摘要
     history-window: ${AGENT_HISTORY_WINDOW:16}
+    # Redis 会话热数据 TTL（分钟），history / pending / summary 均滑动续期
+    memory-ttl-minutes: ${AGENT_MEMORY_TTL_MINUTES:30}
+    # 无摘要时从 PG 预热的最大消息数
+    preheat-max-messages: ${AGENT_PREHEAT_MAX_MESSAGES:200}
     # 滚动摘要最大字符数，避免摘要本身无限膨胀
     summary-max-chars: ${AGENT_SUMMARY_MAX_CHARS:1000}
   graph-score:
-    # 供应商图谱风险评分：HHI 0.5 + graphPageRank 0.3 + LLM 0.2（0~1，越高风险越高）
-    hhi-weight: 0.5
-    page-rank-weight: 0.3
+    # 供应商图谱风险评分：HHI 0.4 + graphPageRank 0.2 + 关联风险穿透 0.2 + LLM 0.2（0~1，越高风险越高）
+    hhi-weight: 0.4
+    page-rank-weight: 0.2
+    relation-risk-weight: 0.2
     llm-weight: 0.2
-    # 最终评分物化 TTL（秒）
+    # 最终评分缓存 TTL（秒）
     ttl-seconds: 180
     # 全图 PageRank 缓存与定时刷新
     page-rank-cache-seconds: 180
@@ -87,9 +92,21 @@ srm:
     # Neo4j 健康检查：断开后恢复时触发一次全量同步补偿
     health-check-interval-ms: 30000
     health-check-initial-delay-ms: 15000
+  rag-eval:
+    # 异步队列名；本地与线上共用 RabbitMQ 时必须使用不同队列，避免任务被另一环境抢占
+    queue: ${RAG_EVAL_QUEUE:srm.rag.eval.queue}
+  rag-document:
+    queue: ${RAG_DOCUMENT_QUEUE:srm.rag.document.queue}
+  supplier-graph-sync:
+    queue: ${SUPPLIER_GRAPH_SYNC_QUEUE:srm.graph.supplier.sync.queue}
+  cert-graph-sync:
+    queue: ${CERT_GRAPH_SYNC_QUEUE:srm.graph.cert.sync.queue}
+
   rag:
-    # 启动时是否把演示文档向量化灌入 pgvector（一次性灌库，幂等；默认关闭）
+    # 启动时是否按业务数据重建 RAG 语料与向量索引（一次性灌库；默认关闭）
     ingest-on-startup: ${RAG_INGEST_ON_STARTUP:false}
+    # 图谱风险达到该阈值时从 RAG 候选结果中剔除
+    risk-high-threshold: ${RAG_RISK_HIGH_THRESHOLD:0.70}
     # 文件导入时，单块文本的最大字符数（超长文本按段落/句子边界切分）
     chunk-size: ${RAG_CHUNK_SIZE:800}
   rerank:

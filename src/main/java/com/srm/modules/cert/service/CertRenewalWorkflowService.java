@@ -3,7 +3,7 @@ package com.srm.modules.cert.service;
 import com.srm.common.util.UserContext;
 import com.srm.modules.cert.entity.SupplierCert;
 import com.srm.modules.graph.repository.Neo4jSupplierRepository;
-import com.srm.modules.graph.vo.CertExpiryAlert;
+import com.srm.modules.cert.vo.CertExpiryAlert;
 import com.srm.modules.notification.service.NotificationService;
 import com.srm.modules.supplier.entity.Supplier;
 import com.srm.modules.supplier.service.SupplierService;
@@ -41,12 +41,12 @@ public class CertRenewalWorkflowService {
 
     /**
      * 触发时机：每天凌晨 2:00（cron {@code 0 0 2 * * ?}）自动执行。
-     * 触发条件：Neo4j 中资质 {@code expire_date} 落在未来 30 天内。
+     * 触发条件：PostgreSQL {@code srm_supplier_cert} 中资质 {@code expire_date} 落在未来 30 天内。
      * 动作：通知对应供应商尽快上传新资质。
      */
     @Scheduled(cron = "0 0 2 * * ?")
     public void scanExpiringCerts() {
-        List<CertExpiryAlert> alerts = neo4jRepo.findCertsExpiringInDays(30);
+        List<CertExpiryAlert> alerts = supplierCertService.findCertsExpiringInDays(30);
         for (CertExpiryAlert alert : alerts) {
             notificationService.notifySupplier(alert.getSupplierId(),
                     "您的「" + alert.getCertType() + "」资质（编号 " + alert.getCertNo()
@@ -107,12 +107,12 @@ public class CertRenewalWorkflowService {
 
     /**
      * 触发时机：每天凌晨 2:30（cron {@code 0 30 2 * * ?}）自动执行。
-     * 触发条件：Neo4j 中资质 {@code expire_date} 已早于今天（过期）。
+     * 触发条件：PostgreSQL {@code srm_supplier_cert} 中资质已过期。
      * 动作：供应商状态置为 4（冻结）。
      */
     @Scheduled(cron = "0 30 2 * * ?")
     public void freezeExpiredSuppliers() {
-        List<Long> expiredIds = neo4jRepo.findSuppliersWithExpiredCerts();
+        List<Long> expiredIds = supplierCertService.findSuppliersWithExpiredCerts();
         for (Long supplierId : expiredIds) {
             supplierService.updateById(withStatus(supplierId, STATUS_FROZEN));
             log.warn("供应商 {} 资质已过期，自动冻结", supplierId);

@@ -7,8 +7,8 @@ import com.srm.modules.rag.mq.EvalTaskMessage;
 import com.srm.modules.rag.service.RagEvalStoreService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import lombok.RequiredArgsConstructor;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -19,11 +19,19 @@ import java.util.List;
 @Tag(name = "RAG评测")
 @RestController
 @RequestMapping("/api/rag/eval")
-@RequiredArgsConstructor
 public class RagEvalController {
 
     private final RagEvalStoreService ragEvalStoreService;
     private final RabbitTemplate rabbitTemplate;
+    private final String ragEvalQueueName;
+
+    public RagEvalController(RagEvalStoreService ragEvalStoreService,
+                             RabbitTemplate rabbitTemplate,
+                             @Value(RabbitMqConfig.RAG_EVAL_QUEUE_EXPRESSION) String ragEvalQueueName) {
+        this.ragEvalStoreService = ragEvalStoreService;
+        this.rabbitTemplate = rabbitTemplate;
+        this.ragEvalQueueName = ragEvalQueueName;
+    }
 
     @Operation(
             summary = "提交评测任务（异步），ablate 可选：FULL/NO_GRAPH/NO_RERANK/VECTOR_ONLY",
@@ -35,7 +43,7 @@ public class RagEvalController {
     public Result<Long> run(@RequestParam(defaultValue = "5") int k,
                             @RequestParam(defaultValue = "") String ablate) {
         Long runId = ragEvalStoreService.createPendingRun("golden-dataset.yml", k, ablate);
-        rabbitTemplate.convertAndSend(RabbitMqConfig.RAG_EVAL_QUEUE, new EvalTaskMessage(runId, k, ablate));
+        rabbitTemplate.convertAndSend(ragEvalQueueName, new EvalTaskMessage(runId, k, ablate));
         return Result.ok(runId);
     }
 

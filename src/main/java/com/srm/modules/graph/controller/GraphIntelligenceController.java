@@ -75,7 +75,7 @@ public class GraphIntelligenceController {
         return Result.ok(supplierScoreService.score(supplierId));
     }
 
-    @Operation(summary = "供应商图谱风险评分（HHI 50% + PageRank 30% + LLM 20%，节点物化 3 分钟 TTL）")
+    @Operation(summary = "供应商图谱风险评分（HHI / PageRank / 关联风险穿透 / LLM 四部分加权，PG 权威值 + Redis 缓存）")
     @GetMapping("/supplier-graph-score/{supplierId}")
     public Result<SupplierGraphScoreVO> supplierGraphScore(@PathVariable Long supplierId) {
         return Result.ok(supplierGraphScoreService.getScore(supplierId));
@@ -87,7 +87,7 @@ public class GraphIntelligenceController {
         return Result.ok(supplierGraphScoreService.forceRefresh(supplierId));
     }
 
-    @Operation(summary = "刷新全图供应商 PageRank 并物化到节点")
+    @Operation(summary = "刷新全图供应商 PageRank 并写入 Redis 缓存（不写 Neo4j）")
     @PostMapping("/pagerank/refresh")
     public Result<Map<String, Object>> refreshPageRank() {
         return Result.ok(supplierGraphScoreService.refreshPageRank());

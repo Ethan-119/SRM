@@ -4,6 +4,7 @@ import com.srm.modules.rag.eval.model.EvalCase;
 import com.srm.modules.rag.eval.model.EvalReport;
 import com.srm.modules.rag.eval.model.EvalResult;
 import com.srm.modules.rag.service.LlmJudgeService;
+import com.srm.modules.rag.service.RagRetrievalTraceService;
 import com.srm.modules.rag.vo.RagRetrievalResult;
 import com.srm.modules.rag.vo.VectorDocument;
 import lombok.RequiredArgsConstructor;
@@ -39,22 +40,33 @@ public class RagEvalRunner {
     private final RetrievalPipelineRegistry retrievalPipelineRegistry;
     private final ChatClient chatClient;
     private final LlmJudgeService llmJudgeService;
+    private final RagRetrievalTraceService ragRetrievalTraceService;
 
     public EvalReport run(List<EvalCase> cases, int k) {
-        return run(cases, k, RetrieveMode.FULL);
+        return run(null, cases, k, RetrieveMode.FULL);
     }
 
-    public EvalReport run(List<EvalCase> cases, int k, RetrieveMode mode) {
+
+    public EvalReport run(Long runId, List<EvalCase> cases, int k, RetrieveMode mode) {
         List<EvalResult> results = new ArrayList<>(cases.size());
         for (EvalCase c : cases) {
-            results.add(evaluate(c, k, mode));
+            try {
+                results.add(evaluate(runId, c, k, mode));
+            } catch (Exception e) {
+                throw new IllegalStateException(
+                        "评测用例执行失败 mode=" + mode + ", caseId=" + c.getId()
+                                + ", question=" + c.getQuestion(), e);
+            }
         }
         return buildReport(results);
     }
 
-    private EvalResult evaluate(EvalCase c, int k, RetrieveMode mode) {
+    private EvalResult evaluate(Long runId, EvalCase c, int k, RetrieveMode mode) {
         long start = System.nanoTime();
         RagRetrievalResult retrieval = retrievalPipelineRegistry.get(mode).execute(c.getQuestion(), k);
+        ragRetrievalTraceService.record(
+                RagRetrievalTraceService.SCENE_RAG_EVAL, runId, c.getId(), mode.name(),
+                c.getQuestion(), k, retrieval);
         long latencyMs = (System.nanoTime() - start) / 1_000_000;
         List<VectorDocument> docs = retrieval.documents();
 

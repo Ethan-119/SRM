@@ -23,7 +23,7 @@ public class CertGraphSyncListener {
     private final Neo4jSyncService neo4jSyncService;
     private final Neo4jSyncRetryService neo4jSyncRetryService;
 
-    @RabbitListener(queues = RabbitMqConfig.CERT_GRAPH_SYNC_QUEUE)
+    @RabbitListener(queues = RabbitMqConfig.CERT_GRAPH_SYNC_QUEUE_EXPRESSION)
     public void onCertSync(CertGraphSyncMessage message) {
         if (message == null || message.certNos() == null || message.certNos().isEmpty()) {
             log.warn("[CertGraphSync] 收到空消息，忽略");

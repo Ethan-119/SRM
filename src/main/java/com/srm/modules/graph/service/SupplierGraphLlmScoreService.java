@@ -76,7 +76,10 @@ public class SupplierGraphLlmScoreService {
      * 由 {@code SupplierGraphScoreService} 跨 Bean 调用，确保 @Async 代理生效。
      */
     @Async("taskExecutor")
-    public void refreshAsync(SupplierRiskProfile profile, double hhiScore, double pageRankScore) {
+    public void refreshAsync(SupplierRiskProfile profile,
+                            double hhiScore,
+                            double pageRankScore,
+                            double relationRiskScore) {
         if (!properties.isLlmEnabled()) {
             return;
         }
@@ -84,11 +87,11 @@ public class SupplierGraphLlmScoreService {
         String key = CacheConstants.GRAPH_LLM_SCORE_KEY + supplierId;
         try {
             String system = """
-                    你是供应商风险评分器。请根据供应商的图谱画像、供应集中度风险、关系中心度风险，
+                    你是供应商风险评分器。请根据供应商的图谱画像、供应集中度风险、关系中心度风险、关联风险穿透风险，
                     给出一个 0 到 1 之间的综合定性风险分：分数越高风险越高，0 表示很低风险，1 表示极高风险。
                     只输出一个数字，不要输出解释、单位、百分号或其它文字。
                     """;
-            String user = buildPrompt(profile, hhiScore, pageRankScore);
+            String user = buildPrompt(profile, hhiScore, pageRankScore, relationRiskScore);
             String text = chatClient.prompt()
                     .system(system)
                     .user(user)
@@ -111,7 +114,10 @@ public class SupplierGraphLlmScoreService {
         }
     }
 
-    private String buildPrompt(SupplierRiskProfile profile, double hhiScore, double pageRankScore) {
+    private String buildPrompt(SupplierRiskProfile profile,
+                                 double hhiScore,
+                                 double pageRankScore,
+                                 double relationRiskScore) {
         return "供应商ID：" + profile.supplierId() + "\n"
                 + "供应商名称：" + valueOrUnknown(profile.supplierName()) + "\n"
                 + "状态：" + valueOrUnknown(profile.status()) + "\n"
@@ -125,6 +131,7 @@ public class SupplierGraphLlmScoreService {
                 + "资质证书：" + summarize(profile.certs(), 8) + "\n"
                 + "HHI 供应集中度风险分：" + round4(hhiScore) + "\n"
                 + "graphPageRank 关系中心度风险分：" + round4(pageRankScore) + "\n"
+                + "关联风险穿透风险分：" + round4(relationRiskScore) + "\n"
                 + "请只输出 0~1 的风险分数字。";
     }
 

@@ -77,7 +77,7 @@ public class GraphAnalysisTools {
         return sb.toString();
     }
 
-    @Tool(description = "计算供应商图谱风险评分（HHI 50% + PageRank 30% + LLM 20%，分数越高风险越高），返回总分、三项分值、风险等级和供应商质量分")
+    @Tool(description = "计算供应商图谱风险评分（HHI + PageRank + 关联风险穿透 + LLM 加权，分数越高风险越高），返回总分、四项分值、风险等级和供应商质量分")
     public String scoreSupplierGraphRisk(@ToolParam(description = "供应商ID") Long supplierId) {
         SupplierGraphScoreVO vo = supplierGraphScoreService.getScore(supplierId);
         if (vo == null || vo.getTotalScore() == null) {
@@ -90,6 +90,8 @@ public class GraphAnalysisTools {
                 .append(fmt(vo.getHhiScore())).append('\n')
                 .append("- graphPageRank 关系中心度风险（权重 ").append(pct(vo.getPageRankWeight())).append("）：")
                 .append(fmt(vo.getPageRankScore())).append('\n')
+                .append("- 关联风险穿透（权重 ").append(pct(vo.getRelationRiskWeight())).append("）：")
+                .append(fmt(vo.getRelationRiskScore())).append('\n')
                 .append("- LLM 定性风险（权重 ").append(pct(vo.getLlmWeight())).append("）：")
                 .append(fmt(vo.getLlmScore()));
         if (Boolean.TRUE.equals(vo.getLlmFallback())) {

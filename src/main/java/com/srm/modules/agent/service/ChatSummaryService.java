@@ -2,8 +2,11 @@ package com.srm.modules.agent.service;
 
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.srm.common.CacheConstants;
 import com.srm.modules.agent.dto.ChatMessage;
+import com.srm.modules.agent.entity.AgentMemorySummary;
+import com.srm.modules.agent.mapper.AgentMemorySummaryMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
@@ -15,14 +18,17 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 会话滚动摘要服务。
  *
- * <p>原始消息窗口满 8 轮（16 条）后，将本批消息原子移动到 pending 列表并异步生成摘要；
- * 摘要成功后写入独立 summary key、删除 pending，历史原始消息继续从空闲窗口累积。
- * 摘要失败时保留 pending，下次 assistant 落库后自动重试；Redis 异常时由 PG 原始消息兜底。</p>
+ * <p>PostgreSQL {@code srm_agent_memory_summary} 保存每次生成的摘要快照，作为长期记忆；
+ * Redis 只缓存每个会话最近一条摘要，默认 30 分钟滑动 TTL。原始消息窗口满 8 轮后，
+ * 将本批消息原子移动到 pending 列表并异步生成摘要；摘要成功后先写 PG，再更新 Redis
+ * summary key 并删除 pending。摘要失败时保留 pending，下次 assistant 落库后重试。</p>
  */
 @Slf4j
 @Service
@@ -51,11 +57,16 @@ public class ChatSummaryService {
     private final StringRedisTemplate stringRedisTemplate;
     private final RedissonClient redissonClient;
     private final ChatClient chatClient;
+    private final AgentMemorySummaryMapper agentMemorySummaryMapper;
 
     @Value("${srm.agent.summary-max-chars:1000}")
     private int summaryMaxChars;
 
-    /** 获取当前滚动摘要，供组装 LLM 上下文使用。 */
+    /** Redis 会话热数据 TTL（分钟），默认 30 分钟，读写滑动续期。 */
+    @Value("${srm.agent.memory-ttl-minutes:30}")
+    private long memoryTtlMinutes;
+
+    /** 获取当前滚动摘要，供组装 LLM 上下文使用；Redis 未命中时从 PG 预热。 */
     public String getSummary(Long userId, String sessionId) {
         return readState(userId, sessionId).summary();
     }
@@ -67,17 +78,53 @@ public class ChatSummaryService {
 
     /** 获取摘要生成中的 pending 原始消息，用于摘要完成前保持上下文不丢失。 */
     public List<ChatMessage> getPendingMessages(Long userId, String sessionId) {
-        List<String> entries = stringRedisTemplate.opsForList().range(pendingKey(userId, sessionId), 0, -1);
-        if (entries == null || entries.isEmpty()) {
+        String key = pendingKey(userId, sessionId);
+        try {
+            List<String> entries = stringRedisTemplate.opsForList().range(key, 0, -1);
+            if (entries == null || entries.isEmpty()) {
+                return List.of();
+            }
+            touch(key);
+            return entries.stream().map(this::parseChatMessage).toList();
+        } catch (Exception e) {
+            log.warn("[AgentMemory] 读取 Redis pending 消息失败，按无 pending 处理 userId={} sessionId={}: {}",
+                    userId, sessionId, e.getMessage());
             return List.of();
         }
-        return entries.stream().map(this::parseChatMessage).toList();
     }
 
-    /** 清理会话摘要与摘要过程中的缓冲消息。 */
+    /** 清理会话摘要、摘要历史和摘要过程中的缓冲消息。 */
     public void clear(Long userId, String sessionId) {
-        stringRedisTemplate.delete(summaryKey(userId, sessionId));
-        stringRedisTemplate.delete(pendingKey(userId, sessionId));
+        RLock lock = redissonClient.getLock(CacheConstants.LOCK_AGENT_SUMMARY + userId + ":" + sessionId);
+        boolean locked = false;
+        try {
+            // 等待正在进行的摘要生成结束，避免清理后异步任务又把摘要写回
+            locked = lock.tryLock(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            log.warn("[AgentMemory] 清理摘要时获取互斥锁失败，继续清理持久化数据 userId={} sessionId={}: {}",
+                    userId, sessionId, e.getMessage());
+        }
+        try {
+            agentMemorySummaryMapper.delete(
+                    Wrappers.<AgentMemorySummary>lambdaQuery()
+                            .eq(AgentMemorySummary::getUserId, userId)
+                            .eq(AgentMemorySummary::getSessionId, sessionId));
+            deleteRedisQuietly(summaryKey(userId, sessionId));
+            deleteRedisQuietly(pendingKey(userId, sessionId));
+        } finally {
+            if (locked) {
+                try {
+                    if (lock.isHeldByCurrentThread()) {
+                        lock.unlock();
+                    }
+                } catch (Exception e) {
+                    log.warn("[AgentMemory] 释放摘要清理锁失败 userId={} sessionId={}: {}",
+                            userId, sessionId, e.getMessage());
+                }
+            }
+        }
     }
 
     /**
@@ -88,18 +135,30 @@ public class ChatSummaryService {
         if (userId == null || sessionId == null || sessionId.isBlank() || batchSize <= 0) {
             return false;
         }
-        String pendingKey = pendingKey(userId, sessionId);
-        Long pendingSize = stringRedisTemplate.opsForList().size(pendingKey);
-        if (pendingSize != null && pendingSize > 0) {
-            return true;
+        try {
+            String pendingKey = pendingKey(userId, sessionId);
+            Long pendingSize = stringRedisTemplate.opsForList().size(pendingKey);
+            if (pendingSize != null && pendingSize > 0) {
+                touch(pendingKey);
+                return true;
+            }
+            Long moved = stringRedisTemplate.execute(MOVE_BATCH_SCRIPT,
+                    List.of(historyKey(userId, sessionId), pendingKey), String.valueOf(batchSize));
+            if (moved != null && moved > 0) {
+                touch(pendingKey);
+                touch(historyKey(userId, sessionId));
+                return true;
+            }
+            return false;
+        } catch (Exception e) {
+            log.warn("[AgentMemory] 准备摘要批次失败，保留窗口等待后续重试 userId={} sessionId={}: {}",
+                    userId, sessionId, e.getMessage());
+            return false;
         }
-        Long moved = stringRedisTemplate.execute(MOVE_BATCH_SCRIPT,
-                List.of(historyKey(userId, sessionId), pendingKey), String.valueOf(batchSize));
-        return moved != null && moved > 0;
     }
 
     /**
-     * 异步生成 pending 批次的滚动摘要：成功则原子替换摘要并清空 pending；
+     * 异步生成 pending 批次的滚动摘要：成功则先写 PG 摘要快照、再更新 Redis summary 并清空 pending；
      * 失败则保留 pending，下轮 assistant 落库后自动重试。
      */
     @Async("taskExecutor")
@@ -108,7 +167,15 @@ public class ChatSummaryService {
             return;
         }
         RLock lock = redissonClient.getLock(CacheConstants.LOCK_AGENT_SUMMARY + userId + ":" + sessionId);
-        if (!lock.tryLock()) {
+        boolean locked;
+        try {
+            locked = lock.tryLock();
+        } catch (Exception e) {
+            log.warn("[AgentMemory] 获取摘要互斥锁失败，保留 pending 等待重试 userId={} sessionId={}: {}",
+                    userId, sessionId, e.getMessage());
+            return;
+        }
+        if (!locked) {
             return;
         }
         try {
@@ -117,6 +184,7 @@ public class ChatSummaryService {
             if (pendingEntries == null || pendingEntries.isEmpty()) {
                 return;
             }
+            touch(pendingKey);
 
             SummaryState state = readState(userId, sessionId);
             String newSummary = summarize(state.summary(), pendingEntries);
@@ -134,15 +202,20 @@ public class ChatSummaryService {
 
             long lastMessageId = extractLastMessageId(pendingEntries);
             saveState(userId, sessionId, new SummaryState(newSummary, lastMessageId));
-            stringRedisTemplate.delete(pendingKey);
+            deleteRedisQuietly(pendingKey);
             log.info("[AgentMemory] 滚动摘要更新完成 userId={} sessionId={} summarizedToMessageId={} summaryLength={}",
                     userId, sessionId, lastMessageId, newSummary.length());
         } catch (Exception e) {
             log.warn("[AgentMemory] 会话摘要生成失败，保留 pending 等待下轮重试 userId={} sessionId={}: {}",
                     userId, sessionId, e.getMessage());
         } finally {
-            if (lock.isHeldByCurrentThread()) {
-                lock.unlock();
+            try {
+                if (lock.isHeldByCurrentThread()) {
+                    lock.unlock();
+                }
+            } catch (Exception e) {
+                log.warn("[AgentMemory] 释放摘要任务锁失败 userId={} sessionId={}: {}",
+                        userId, sessionId, e.getMessage());
             }
         }
     }
@@ -182,35 +255,105 @@ public class ChatSummaryService {
         return trimmed;
     }
 
+    /**
+     * 读取最新摘要：Redis 命中则滑动续期；未命中则从 PostgreSQL 读取最近一条摘要并预热 Redis。
+     */
     private SummaryState readState(Long userId, String sessionId) {
+        String key = summaryKey(userId, sessionId);
         try {
-            String raw = stringRedisTemplate.opsForValue().get(summaryKey(userId, sessionId));
-            if (raw == null || raw.isBlank()) {
+            String raw = stringRedisTemplate.opsForValue().get(key);
+            if (raw != null && !raw.isBlank()) {
+                touch(key);
+                return parseState(raw);
+            }
+        } catch (Exception e) {
+            log.warn("[AgentMemory] 读取 Redis 摘要失败，尝试回源 PG userId={} sessionId={}: {}",
+                    userId, sessionId, e.getMessage());
+        }
+
+        try {
+            AgentMemorySummary latest = agentMemorySummaryMapper.selectOne(
+                    Wrappers.<AgentMemorySummary>lambdaQuery()
+                            .eq(AgentMemorySummary::getUserId, userId)
+                            .eq(AgentMemorySummary::getSessionId, sessionId)
+                            .orderByDesc(AgentMemorySummary::getId)
+                            .last("LIMIT 1"));
+            if (latest == null) {
                 return new SummaryState("", 0L);
             }
-            JSONObject obj = JSONUtil.parseObj(raw);
-            String summary = obj.getStr("summary");
-            String lastMessageIdStr = obj.getStr("lastMessageId");
-            long lastMessageId = 0L;
-            if (lastMessageIdStr != null && !lastMessageIdStr.isBlank()) {
-                try {
-                    lastMessageId = Long.parseLong(lastMessageIdStr);
-                } catch (NumberFormatException ignored) {
-                    // 兼容损坏的 lastMessageId，按未摘要处理
-                }
+            SummaryState state = new SummaryState(
+                    latest.getSummary() == null ? "" : latest.getSummary(),
+                    latest.getLastMessageId() == null ? 0L : latest.getLastMessageId());
+            try {
+                cacheState(userId, sessionId, state);
+            } catch (Exception cacheError) {
+                log.warn("[AgentMemory] 摘要已从 PG 读取，但回填 Redis 失败 userId={} sessionId={}: {}",
+                        userId, sessionId, cacheError.getMessage());
             }
-            return new SummaryState(summary == null ? "" : summary, lastMessageId);
+            return state;
         } catch (Exception e) {
-            log.warn("[AgentMemory] 读取会话摘要失败 userId={} sessionId={}: {}", userId, sessionId, e.getMessage());
+            log.warn("[AgentMemory] 读取 PG 摘要失败 userId={} sessionId={}: {}", userId, sessionId, e.getMessage());
             return new SummaryState("", 0L);
         }
     }
 
     private void saveState(Long userId, String sessionId, SummaryState state) {
+        AgentMemorySummary entity = new AgentMemorySummary();
+        entity.setSessionId(sessionId);
+        entity.setUserId(userId);
+        entity.setSummary(state.summary());
+        entity.setLastMessageId(state.lastMessageId());
+        agentMemorySummaryMapper.insert(entity);
+        try {
+            cacheState(userId, sessionId, state);
+        } catch (Exception e) {
+            // PG 摘要快照已成功写入，Redis 回填失败不影响摘要持久化，后续读取会从 PG 预热
+            log.warn("[AgentMemory] 摘要已写 PG，但回填 Redis 失败 userId={} sessionId={}: {}",
+                    userId, sessionId, e.getMessage());
+        }
+    }
+
+    private void cacheState(Long userId, String sessionId, SummaryState state) {
         JSONObject obj = new JSONObject();
         obj.set("summary", state.summary());
         obj.set("lastMessageId", String.valueOf(state.lastMessageId()));
-        stringRedisTemplate.opsForValue().set(summaryKey(userId, sessionId), JSONUtil.toJsonStr(obj));
+        String key = summaryKey(userId, sessionId);
+        stringRedisTemplate.opsForValue().set(key, JSONUtil.toJsonStr(obj));
+        touch(key);
+    }
+
+    private SummaryState parseState(String raw) {
+        JSONObject obj = JSONUtil.parseObj(raw);
+        String summary = obj.getStr("summary");
+        String lastMessageIdStr = obj.getStr("lastMessageId");
+        long lastMessageId = 0L;
+        if (lastMessageIdStr != null && !lastMessageIdStr.isBlank()) {
+            try {
+                lastMessageId = Long.parseLong(lastMessageIdStr);
+            } catch (NumberFormatException ignored) {
+                // 兼容损坏的 lastMessageId，按未摘要处理
+            }
+        }
+        return new SummaryState(summary == null ? "" : summary, lastMessageId);
+    }
+
+    private void touch(String key) {
+        if (memoryTtlMinutes <= 0) {
+            return;
+        }
+        try {
+            stringRedisTemplate.expire(key, Duration.ofMinutes(memoryTtlMinutes));
+        } catch (Exception e) {
+            log.warn("[AgentMemory] 刷新摘要热数据 TTL 失败 key={}: {}", key, e.getMessage());
+        }
+    }
+
+    private void deleteRedisQuietly(String key) {
+        try {
+            stringRedisTemplate.delete(key);
+        } catch (Exception e) {
+            log.warn("[AgentMemory] 删除摘要热数据失败 key={}: {}", key, e.getMessage());
+        }
     }
 
     private ChatMessage parseChatMessage(String raw) {

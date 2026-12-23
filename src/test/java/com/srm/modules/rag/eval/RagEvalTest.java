@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * RAG 检索质量集成测试。
  *
  * 依赖：Neo4j 已加载图谱数据、pgvector 已灌入文档向量、DASHSCOPE_API_KEY 已配置。
- * 运行前先执行 graph/schema.cypher + seed.cypher 并完成向量灌库。
+ * 运行前确认 Neo4j 已加载 graph/schema-indexes.cypher + graph/seed.cypher，并完成向量灌库。
  */
 @SpringBootTest
 class RagEvalTest {

@@ -4,8 +4,7 @@
 #   supplier-{id}                    供应商档案（200）
 #   cert-{certNo}                    资质证书（20）
 #   supply-{supplierId}-{materialId} 物料供应（171）
-#   policy-admission / policy-procurement / policy-admission-v1  制度文档
-# 检索链路：pgvector Top-50 → Neo4j 结构化过滤(仅已准入/合作中) → rerank
+# 检索链路：前置合规过滤 → pgvector Top-50 → Neo4j 风险分析 → 价格排序/rerank
 # 评测 K 建议取 5。
 # ============================================
 
@@ -103,8 +102,8 @@
 
 - id: "EVAL-014"
   question: "锂电池正极材料最低报价的供应商是哪家？"
-  expectedDocIds: ["supply-187-MAT-NEWMAT-LFP"]
-  expectedAnswerContains: ["南京船舶", "149.81"]
+  expectedDocIds: ["supply-142-MAT-NEWMAT-LFP"]
+  expectedAnswerContains: ["哈尔滨红旗", "153.71"]
   tags: ["价格查询"]
   difficulty: "medium"
 
@@ -208,35 +207,6 @@
   expectedAnswerContains: ["兰州瑞丰", "高级"]
   tags: ["多跳"]
   difficulty: "hard"
-
-# ---- 制度/边界/冲突 ----
-- id: "EVAL-029"
-  question: "没有营业执照的供应商可以先入库后补材料吗？"
-  expectedDocIds: ["policy-admission"]
-  expectedAnswerContains: ["不能", "营业执照"]
-  tags: ["制度边界"]
-  difficulty: "medium"
-
-- id: "EVAL-030"
-  question: "供应商准入的最终审批权限在谁？"
-  expectedDocIds: ["policy-admission"]
-  expectedAnswerContains: ["采购委员会"]
-  tags: ["制度冲突"]
-  difficulty: "medium"
-
-- id: "EVAL-031"
-  question: "供应商资质到期未续期会怎样处理？"
-  expectedDocIds: ["policy-admission"]
-  expectedAnswerContains: ["冻结"]
-  tags: ["制度边界"]
-  difficulty: "easy"
-
-- id: "EVAL-032"
-  question: "询比价结果的推荐依据包含哪些维度？"
-  expectedDocIds: ["policy-procurement"]
-  expectedAnswerContains: ["价格", "质量", "交期"]
-  tags: ["制度查询"]
-  difficulty: "medium"
 
 # ---- 拒答（知识库无依据，应明确说明无法回答） ----
 - id: "EVAL-033"

@@ -12,8 +12,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 价格相关工具（轻量快速查询）。
- * 正式询比价/比价/推荐已收敛到 {@code RfqTool.runFormalRfq}。
+ * 价格相关工具（轻量快速查询）：历史价格、价格走势和阶梯折扣计算。
  */
 @Component
 @RequiredArgsConstructor

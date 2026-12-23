@@ -7,7 +7,10 @@
     <sql id="Base_Column_List">
         id, create_time, update_time, create_by, update_by, is_deleted,
         supplier_code, supplier_name, contact_person, contact_phone, email,
-        region, main_category, qualification_level, status, address, remark
+        region, main_category, qualification_level, status, address, remark,
+        risk_score, risk_supplier_score, risk_hhi_score, risk_page_rank_score, risk_relation_score,
+        risk_llm_score, risk_hhi_weight, risk_page_rank_weight, risk_relation_weight, risk_llm_weight,
+        risk_level, risk_llm_reason, risk_llm_fallback, risk_computed_at, risk_expire_at
     </sql>
 
 <!-- 分页返回实体，vo转换有问题，需要手动转换 -->

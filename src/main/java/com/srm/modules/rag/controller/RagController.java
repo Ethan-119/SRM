@@ -8,8 +8,10 @@ import com.srm.modules.rag.preprocess.StructuredRecordParser;
 import com.srm.modules.rag.preprocess.TextChunker;
 import com.srm.modules.rag.preprocess.TextCleaner;
 import com.srm.modules.rag.service.DocumentParserService;
+import com.srm.modules.rag.service.RagRetrievalTraceService;
 import com.srm.modules.rag.vo.CleanPreviewResult;
 import com.srm.modules.rag.vo.FileUploadResult;
+import com.srm.modules.rag.vo.RagRetrievalResult;
 import com.srm.modules.rag.vo.VectorDocument;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -17,6 +19,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -45,18 +48,25 @@ public class RagController {
     private final TextChunker textChunker;
     private final TextCleaner textCleaner;
     private final StructuredRecordParser recordParser;
+    private final RagRetrievalTraceService ragRetrievalTraceService;
 
-    @Operation(summary = "混合检索（向量 + 图谱结构化过滤）")
+    @Value(RabbitMqConfig.RAG_DOCUMENT_QUEUE_EXPRESSION)
+    private String ragDocumentQueueName = RabbitMqConfig.RAG_DOCUMENT_QUEUE;
+
+    @Operation(summary = "混合检索（前置合规过滤 + pgvector + Neo4j风险分析 + 结构化排序/rerank）")
     @GetMapping("/search")
     public Result<List<VectorDocument>> search(@RequestParam String query,
                                                @RequestParam(defaultValue = "5") int topK) {
-        return Result.ok(fullRetrievalPipeline.retrieve(query, topK));
+        RagRetrievalResult result = fullRetrievalPipeline.execute(query, topK);
+        ragRetrievalTraceService.record(
+                RagRetrievalTraceService.SCENE_RAG_API, null, null, "FULL", query, topK, result);
+        return Result.ok(result.documents());
     }
 
     @Operation(summary = "提交文档向量化任务（异步）")
     @PostMapping("/documents")
     public Result<Void> addDocument(@Valid @RequestBody RagDocumentDTO dto) {
-        rabbitTemplate.convertAndSend(RabbitMqConfig.RAG_DOCUMENT_QUEUE, dto);
+        rabbitTemplate.convertAndSend(ragDocumentQueueName, dto);
         return Result.ok();
     }
 
@@ -69,7 +79,7 @@ public class RagController {
                     || dto.getContent() == null || dto.getContent().isBlank()) {
                 continue;
             }
-            rabbitTemplate.convertAndSend(RabbitMqConfig.RAG_DOCUMENT_QUEUE, dto);
+            rabbitTemplate.convertAndSend(ragDocumentQueueName, dto);
             count++;
         }
         return Result.ok(count);
@@ -108,7 +118,7 @@ public class RagController {
                             "fileType", extension(name),
                             "chunkIndex", i,
                             "totalChunks", chunks.size()));
-                    rabbitTemplate.convertAndSend(RabbitMqConfig.RAG_DOCUMENT_QUEUE, dto);
+                    rabbitTemplate.convertAndSend(ragDocumentQueueName, dto);
                 }
                 results.add(new FileUploadResult(name, chunks.size(), "已提交向量化"));
             } catch (Exception e) {

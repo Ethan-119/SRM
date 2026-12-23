@@ -5,6 +5,7 @@ import com.srm.modules.graph.service.Neo4jSyncRetryService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.Collection;
@@ -25,6 +26,9 @@ public class CertGraphSyncPublisher {
     private final RabbitTemplate rabbitTemplate;
     private final Neo4jSyncRetryService neo4jSyncRetryService;
 
+    @Value(RabbitMqConfig.CERT_GRAPH_SYNC_QUEUE_EXPRESSION)
+    private String queueName = RabbitMqConfig.CERT_GRAPH_SYNC_QUEUE;
+
     /** 发送证书新增 / 更新增量同步消息。 */
     public void publishUpsert(Collection<String> certNos) {
         List<String> normalized = normalize(certNos);
@@ -44,7 +48,7 @@ public class CertGraphSyncPublisher {
 
     private void publish(String action, List<String> certNos) {
         try {
-            rabbitTemplate.convertAndSend(RabbitMqConfig.CERT_GRAPH_SYNC_QUEUE,
+            rabbitTemplate.convertAndSend(queueName,
                     new CertGraphSyncMessage(action, certNos));
             log.info("[CertGraphSync] 已发送增量同步消息 action={} certNos={}", action, certNos);
         } catch (Exception e) {

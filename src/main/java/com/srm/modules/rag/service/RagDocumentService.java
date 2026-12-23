@@ -4,6 +4,7 @@ import cn.hutool.json.JSONUtil;
 import com.srm.modules.rag.entity.RagDocument;
 import com.srm.modules.rag.mapper.RagDocumentMapper;
 import com.srm.modules.rag.pipeline.AbstractRetrievalPipeline;
+import com.srm.modules.rag.vo.RagSearchFilter;
 import com.srm.modules.rag.vo.VectorDocument;
 import com.srm.modules.rag.vo.VectorHit;
 import lombok.RequiredArgsConstructor;
@@ -42,12 +43,21 @@ public class RagDocumentService {
         pgVectorStoreService.saveVector(id, content);
     }
 
+    /** 删除文档主数据和向量索引。 */
+    public void delete(String id) {
+        if (id == null || id.isBlank()) {
+            return;
+        }
+        pgVectorStoreService.deleteVector(id);
+        ragDocumentMapper.deleteById(id);
+    }
+
     /**
-     * 语义检索（带原始命中）：同时返回正文文档与 pgvector 原始命中（docId + 相似度）。
+     * 语义检索（带原始命中）：同时返回正文文档与 pgvector 原始命中（docId + 相似度），
      * 供 {@link AbstractRetrievalPipeline} 做分层 trace。
      */
-    public SearchResult searchWithHits(String query, int topK) {
-        List<VectorHit> hits = pgVectorStoreService.search(query, topK);
+    public SearchResult searchWithHits(String query, int topK, RagSearchFilter filter) {
+        List<VectorHit> hits = pgVectorStoreService.search(query, topK, filter);
         if (hits.isEmpty()) {
             return new SearchResult(List.of(), List.of());
         }

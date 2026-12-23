@@ -17,8 +17,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.HashMap;
+
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -30,16 +29,19 @@ import java.util.concurrent.TimeUnit;
 /**
  * 供应商图谱风险评分服务。
  *
- * <p>评分公式：HHI 0.5 + graphPageRank 0.3 + LLM 0.2。
+ * <p>评分公式：HHI×w1 + graphPageRank×w2 + 关联风险穿透×w3 + LLM×w4，权重可配置。
  * 分数方向统一为 0~1，越高风险越高；同时给出 {@code supplierScore = 1 - totalScore}，
  * 方便按“越高越好”做供应商排序。</p>
  *
+ * <p>存储边界：Neo4j 仅作为多跳关系计算引擎；最终风险结果只写入 PostgreSQL
+ * {@code srm_supplier}（权威数据）并刷新 Redis 短期缓存，不再同步到 Neo4j。</p>
+ *
  * <p>性能设计：</p>
  * <ul>
- *   <li>PageRank 是全局图算法，定时刷新全图并物化到 Supplier 节点，同时缓存 Redis；</li>
+ *   <li>PageRank 是全局图算法，定时刷新全图后只缓存 Redis，不把派生评分写回 Neo4j；</li>
  *   <li>LLM 评分异步计算并缓存，查询热路径只读缓存，缓存不存在时先用规则兜底分，不阻塞请求；</li>
- *   <li>最终综合分写回 Supplier 节点，并设置 3 分钟（可配置）过期时间，同时写入 Redis 3 分钟 TTL；</li>
- *   <li>读取顺序：Redis → 未过期的 Neo4j 节点物化值 → 现算并重新物化。</li>
+ *   <li>最终综合分持久化到 PostgreSQL，并写入 Redis 3 分钟（可配置）TTL；</li>
+ *   <li>读取顺序：Redis → PostgreSQL 权威值 → 未命中返回 null，不在查询路径执行计算。</li>
  * </ul>
  */
 @Slf4j
@@ -51,23 +53,27 @@ public class SupplierGraphScoreService {
     private final RedissonClient redissonClient;
     private final SupplierGraphScoreProperties properties;
     private final SupplierGraphLlmScoreService llmScoreService;
+    private final SupplierRiskPersistenceService riskPersistenceService;
 
     public SupplierGraphScoreService(GraphRepository graphRepository,
                                      StringRedisTemplate stringRedisTemplate,
                                      RedissonClient redissonClient,
                                      SupplierGraphScoreProperties properties,
-                                     SupplierGraphLlmScoreService llmScoreService) {
+                                     SupplierGraphLlmScoreService llmScoreService,
+                                     SupplierRiskPersistenceService riskPersistenceService) {
         this.graphRepository = graphRepository;
         this.stringRedisTemplate = stringRedisTemplate;
         this.redissonClient = redissonClient;
         this.properties = properties;
         this.llmScoreService = llmScoreService;
+        this.riskPersistenceService = riskPersistenceService;
     }
 
     // ==================== 对外查询 ====================
 
     /**
-     * 获取供应商图谱风险评分：Redis → 节点物化值 → 现算并物化。
+     * 获取供应商图谱风险评分（只读）：Redis → PostgreSQL 权威值。
+     * 未命中时返回 null，不执行计算、不写 PostgreSQL、不访问 Neo4j 风险结果。
      */
     public SupplierGraphScoreVO getScore(Long supplierId) {
         if (supplierId == null) {
@@ -79,55 +85,20 @@ public class SupplierGraphScoreService {
             cached.setCacheSource("REDIS");
             return cached;
         }
-
-        RLock lock = null;
-        boolean locked = false;
-        try {
-            lock = redissonClient.getLock(CacheConstants.LOCK_SUPPLIER_GRAPH_SCORE + supplierId);
-            locked = lock.tryLock(3, 10, TimeUnit.SECONDS);
-            if (locked) {
-                cached = readScoreCache(supplierId);
-                if (cached != null) {
-                    cached.setCacheSource("REDIS");
-                    return cached;
-                }
-                SupplierGraphScoreVO nodeScore = readMaterializedScore(supplierId);
-                if (nodeScore != null) {
-                    writeScoreCache(nodeScore, remainingTtlSeconds(nodeScore));
-                    nodeScore.setCacheSource("NEO4J_NODE");
-                    return nodeScore;
-                }
-                return computeAndMaterialize(supplierId, "COMPUTED");
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (Exception e) {
-            log.warn("[GraphScore] 获取评分互斥锁失败，降级直接读取/计算 supplierId={}: {}", supplierId, e.getMessage());
-        } finally {
-            unlock(lock, locked);
+        SupplierGraphScoreVO dbScore = riskPersistenceService.read(supplierId);
+        if (dbScore != null) {
+            writeScoreCache(dbScore, remainingTtlSeconds(dbScore));
+            return dbScore;
         }
-
-        // 未抢到锁或 Redis/Redisson 异常时，再快速检查一次缓存和节点物化值
-        cached = readScoreCache(supplierId);
-        if (cached != null) {
-            cached.setCacheSource("REDIS");
-            return cached;
-        }
-        SupplierGraphScoreVO nodeScore = readMaterializedScore(supplierId);
-        if (nodeScore != null) {
-            writeScoreCache(nodeScore, remainingTtlSeconds(nodeScore));
-            nodeScore.setCacheSource("NEO4J_NODE");
-            return nodeScore;
-        }
-        return computeAndMaterialize(supplierId, "COMPUTED");
+        return null;
     }
 
-    /** 强制重算并覆盖物化结果（主要用于手动刷新/调试）。 */
+    /** 强制重算并写入 PostgreSQL、刷新 Redis 缓存（不写 Neo4j，用于手动刷新/后台任务）。 */
     public SupplierGraphScoreVO forceRefresh(Long supplierId) {
         if (supplierId == null) {
             return null;
         }
-        return computeAndMaterialize(supplierId, "FORCED");
+        return computeAndPersist(supplierId, "FORCED");
     }
 
     /** 手动刷新全图 PageRank，返回节点数、边数和迭代次数。 */
@@ -158,7 +129,7 @@ public class SupplierGraphScoreService {
 
     // ==================== 评分主流程 ====================
 
-    private SupplierGraphScoreVO computeAndMaterialize(Long supplierId, String source) {
+    private SupplierGraphScoreVO computeAndPersist(Long supplierId, String source) {
         SupplierRiskProfile profile = loadRiskProfile(supplierId);
         if (profile == null) {
             return null;
@@ -166,9 +137,11 @@ public class SupplierGraphScoreService {
 
         double hhiScore = round4(clamp(computeHhiRisk(supplierId), 0, 1));
         double pageRankScore = round4(clamp(getPageRankRisk(supplierId), 0, 1));
-        SupplierGraphLlmScoreService.LlmScoreResult llmResult = getLlmScore(profile, hhiScore, pageRankScore);
+        double relationRiskScore = round4(clamp(computeRelationRisk(supplierId), 0, 1));
+        SupplierGraphLlmScoreService.LlmScoreResult llmResult =
+                getLlmScore(profile, hhiScore, pageRankScore, relationRiskScore);
         double llmScore = round4(clamp(llmResult.score(), 0, 1));
-        double totalScore = weightedScore(hhiScore, pageRankScore, llmScore);
+        double totalScore = weightedScore(hhiScore, pageRankScore, relationRiskScore, llmScore);
 
         long now = System.currentTimeMillis();
         long ttlSeconds = Math.max(1, properties.getTtlSeconds());
@@ -181,9 +154,11 @@ public class SupplierGraphScoreService {
         vo.setSupplierScore(round4(1 - totalScore));
         vo.setHhiScore(hhiScore);
         vo.setPageRankScore(pageRankScore);
+        vo.setRelationRiskScore(relationRiskScore);
         vo.setLlmScore(llmScore);
         vo.setHhiWeight(properties.getHhiWeight());
         vo.setPageRankWeight(properties.getPageRankWeight());
+        vo.setRelationRiskWeight(properties.getRelationRiskWeight());
         vo.setLlmWeight(properties.getLlmWeight());
         vo.setRiskLevel(riskLevel(totalScore));
         vo.setLlmReason(llmResult.reason());
@@ -192,14 +167,17 @@ public class SupplierGraphScoreService {
         vo.setExpireAt(expireAt);
         vo.setCacheSource(source);
 
-        writeScoreCache(vo, ttlSeconds);
-        materializeScore(vo);
+        boolean persisted = riskPersistenceService.save(vo);
+        if (persisted) {
+            writeScoreCache(vo, ttlSeconds);
+        }
         return vo;
     }
 
     private SupplierGraphLlmScoreService.LlmScoreResult getLlmScore(SupplierRiskProfile profile,
                                                                     double hhiScore,
-                                                                    double pageRankScore) {
+                                                                    double pageRankScore,
+                                                                    double relationRiskScore) {
         SupplierGraphLlmScoreService.LlmScoreResult cached =
                 llmScoreService.getCached(profile.supplierId()).orElse(null);
         if (cached != null) {
@@ -214,7 +192,7 @@ public class SupplierGraphScoreService {
         // 查询热路径不等待 LLM，只触发异步刷新；LLM 结果写入缓存后，下一个评分 TTL 周期生效
         if (properties.isLlmEnabled()) {
             try {
-                llmScoreService.refreshAsync(profile, hhiScore, pageRankScore);
+                llmScoreService.refreshAsync(profile, hhiScore, pageRankScore, relationRiskScore);
             } catch (Exception e) {
                 log.warn("[GraphScore] 提交 LLM 异步评分任务失败 supplierId={}，继续使用规则兜底分: {}",
                         profile.supplierId(), e.getMessage());
@@ -223,15 +201,22 @@ public class SupplierGraphScoreService {
         return fallback;
     }
 
-    private double weightedScore(double hhiScore, double pageRankScore, double llmScore) {
+    double weightedScore(double hhiScore,
+                                 double pageRankScore,
+                                 double relationRiskScore,
+                                 double llmScore) {
         double w1 = Math.max(0, properties.getHhiWeight());
         double w2 = Math.max(0, properties.getPageRankWeight());
-        double w3 = Math.max(0, properties.getLlmWeight());
-        double sum = w1 + w2 + w3;
+        double w3 = Math.max(0, properties.getRelationRiskWeight());
+        double w4 = Math.max(0, properties.getLlmWeight());
+        double sum = w1 + w2 + w3 + w4;
         if (sum <= 0) {
             return 0.5;
         }
-        return round4(clamp((w1 * hhiScore + w2 * pageRankScore + w3 * llmScore) / sum, 0, 1));
+        return round4(clamp((w1 * hhiScore
+                + w2 * pageRankScore
+                + w3 * relationRiskScore
+                + w4 * llmScore) / sum, 0, 1));
     }
 
     private String riskLevel(double score) {
@@ -277,6 +262,73 @@ public class SupplierGraphScoreService {
         return clamp(doubleOrDefault(rows.get(0), "hhiRisk", 0.0), 0, 1);
     }
 
+    // ==================== 关联风险穿透 ====================
+
+    /**
+     * 计算关联风险穿透分（0~1，越高风险越高）。
+     *
+     * <p>沿子公司、股东、高管关联关系最多穿透 3 层，取每个关联供应商的最短路径，
+     * 再按关联深度、关系类型和关联方风险状态汇总。无关联方时返回 0。</p>
+     */
+    private double computeRelationRisk(Long supplierId) {
+        String cypher = """
+                MATCH path = (s:Supplier {id: $supplierId})
+                  -[:SUBSIDIARY_OF|HAS_SHAREHOLDER|SHARES_EXECUTIVE_WITH*1..3]-(related:Supplier)
+                WHERE related <> s
+                WITH related, path
+                ORDER BY length(path) ASC
+                WITH related, head(collect(path)) AS shortestPath
+                OPTIONAL MATCH (related)-[:LOCATED_IN]->(region:Region)
+                WITH related, shortestPath, head(collect(DISTINCT region.riskTag)) AS regionRiskTag
+                RETURN related.id AS relatedId,
+                       length(shortestPath) AS depth,
+                       related.statusCode AS statusCode,
+                       regionRiskTag,
+                       [r IN relationships(shortestPath) | type(r)] AS relationChain
+                """;
+        List<Record> rows = graphRepository.query(cypher, Map.of("supplierId", supplierId));
+        if (rows.isEmpty()) {
+            return 0.0;
+        }
+
+        double total = 0.0;
+        for (Record row : rows) {
+            Value depthValue = row.get("depth");
+            int depth = (depthValue == null || depthValue.isNull()) ? 3 : depthValue.asInt();
+            double depthFactor = switch (depth) {
+                case 1 -> 0.5;
+                case 2 -> 0.3;
+                default -> 0.2;
+            };
+
+            List<String> relationChain = stringList(row, "relationChain");
+            boolean equityRelation = relationChain.stream().anyMatch(type ->
+                    "SUBSIDIARY_OF".equals(type) || "HAS_SHAREHOLDER".equals(type));
+            double relationFactor = equityRelation ? 1.0 : 0.8;
+
+            Value statusValue = row.get("statusCode");
+            int statusCode = (statusValue == null || statusValue.isNull()) ? 2 : statusValue.asInt();
+            double statusFactor = switch (statusCode) {
+                case 5 -> 1.0;
+                case 4 -> 0.9;
+                case 1 -> 0.7;
+                case 0 -> 0.6;
+                case 2 -> 0.4;
+                case 3 -> 0.3;
+                default -> 0.5;
+            };
+            String regionRiskTag = str(row, "regionRiskTag");
+            double regionFactor = switch (regionRiskTag == null ? "" : regionRiskTag) {
+                case "高风险" -> 0.2;
+                case "关注" -> 0.1;
+                default -> 0.0;
+            };
+            double counterpartyFactor = clamp(statusFactor + regionFactor, 0, 1);
+            total += depthFactor * relationFactor * counterpartyFactor;
+        }
+        return round4(clamp(total, 0, 1));
+    }
+
     // ==================== graphPageRank ====================
 
     private double getPageRankRisk(Long supplierId) {
@@ -292,7 +344,7 @@ public class SupplierGraphScoreService {
         return refreshPageRankSerialized().scores();
     }
 
-    /** 串行化全图 PageRank 刷新，避免定时任务与查询回源并发写同一批节点。 */
+    /** 串行化全图 PageRank 刷新，避免定时任务与查询回源重复计算并覆盖 Redis 缓存。 */
     private PageRankResult refreshPageRankSerialized() {
         RLock lock = null;
         boolean locked = false;
@@ -354,7 +406,6 @@ public class SupplierGraphScoreService {
 
         Map<Long, Double> scores = calculatePageRank(adjacency);
         writePageRankCache(scores);
-        writePageRankToNodes(scores);
         return new PageRankResult(scores, adjacency.size(), degreeSum / 2);
     }
 
@@ -419,24 +470,6 @@ public class SupplierGraphScoreService {
         return normalized;
     }
 
-    private void writePageRankToNodes(Map<Long, Double> scores) {
-        if (scores.isEmpty()) {
-            return;
-        }
-        List<Map<String, Object>> rows = new ArrayList<>();
-        scores.forEach((id, score) -> rows.add(Map.of("id", id, "score", score)));
-        try {
-            graphRepository.write("""
-                    UNWIND $rows AS row
-                    MATCH (s:Supplier {id: row.id})
-                    SET s.graphPageRankRisk = row.score,
-                        s.graphPageRankUpdatedAt = $now
-                    """, Map.of("rows", rows, "now", System.currentTimeMillis()));
-        } catch (Exception e) {
-            log.warn("[GraphScore] PageRank 物化到 Supplier 节点失败: {}", e.getMessage());
-        }
-    }
-
     // ==================== 供应商画像 ====================
 
     private SupplierRiskProfile loadRiskProfile(Long supplierId) {
@@ -486,96 +519,6 @@ public class SupplierGraphScoreService {
                 stringList(r, "materials"),
                 stringList(r, "relatedSuppliers"),
                 stringList(r, "certs"));
-    }
-
-    // ==================== 物化读写 ====================
-
-    private SupplierGraphScoreVO readMaterializedScore(Long supplierId) {
-        long now = System.currentTimeMillis();
-        String cypher = """
-                MATCH (s:Supplier {id: $supplierId})
-                WHERE s.graphRiskScore IS NOT NULL
-                  AND s.graphRiskExpireAt IS NOT NULL
-                  AND s.graphRiskExpireAt >= $now
-                RETURN s.id AS supplierId, s.name AS supplierName,
-                       s.graphRiskScore AS totalScore,
-                       s.graphRiskSupplierScore AS supplierScore,
-                       s.graphRiskHhiScore AS hhiScore,
-                       s.graphRiskPageRankScore AS pageRankScore,
-                       s.graphRiskLlmScore AS llmScore,
-                       s.graphRiskHhiWeight AS hhiWeight,
-                       s.graphRiskPageRankWeight AS pageRankWeight,
-                       s.graphRiskLlmWeight AS llmWeight,
-                       s.graphRiskLevel AS riskLevel,
-                       s.graphRiskLlmReason AS llmReason,
-                       s.graphRiskLlmFallback AS llmFallback,
-                       s.graphRiskComputedAt AS computedAt,
-                       s.graphRiskExpireAt AS expireAt
-                """;
-        List<Record> rows = graphRepository.query(cypher,
-                Map.of("supplierId", supplierId, "now", now));
-        if (rows.isEmpty()) {
-            return null;
-        }
-        Record r = rows.get(0);
-        SupplierGraphScoreVO vo = new SupplierGraphScoreVO();
-        vo.setSupplierId(r.get("supplierId").asLong());
-        vo.setSupplierName(str(r, "supplierName"));
-        vo.setTotalScore(doubleOrNull(r, "totalScore"));
-        vo.setSupplierScore(doubleOrNull(r, "supplierScore"));
-        vo.setHhiScore(doubleOrNull(r, "hhiScore"));
-        vo.setPageRankScore(doubleOrNull(r, "pageRankScore"));
-        vo.setLlmScore(doubleOrNull(r, "llmScore"));
-        vo.setHhiWeight(doubleOrNull(r, "hhiWeight"));
-        vo.setPageRankWeight(doubleOrNull(r, "pageRankWeight"));
-        vo.setLlmWeight(doubleOrNull(r, "llmWeight"));
-        vo.setRiskLevel(str(r, "riskLevel"));
-        vo.setLlmReason(str(r, "llmReason"));
-        vo.setLlmFallback(boolOrNull(r, "llmFallback"));
-        vo.setComputedAt(longOrNull(r, "computedAt"));
-        vo.setExpireAt(longOrNull(r, "expireAt"));
-        vo.setCacheSource("NEO4J_NODE");
-        return vo;
-    }
-
-    private void materializeScore(SupplierGraphScoreVO vo) {
-        Map<String, Object> params = Map.ofEntries(
-                Map.entry("supplierId", vo.getSupplierId()),
-                Map.entry("totalScore", vo.getTotalScore()),
-                Map.entry("supplierScore", vo.getSupplierScore()),
-                Map.entry("hhiScore", vo.getHhiScore()),
-                Map.entry("pageRankScore", vo.getPageRankScore()),
-                Map.entry("llmScore", vo.getLlmScore()),
-                Map.entry("hhiWeight", vo.getHhiWeight()),
-                Map.entry("pageRankWeight", vo.getPageRankWeight()),
-                Map.entry("llmWeight", vo.getLlmWeight()),
-                Map.entry("riskLevel", vo.getRiskLevel()),
-                Map.entry("llmReason", vo.getLlmReason() == null ? "" : vo.getLlmReason()),
-                Map.entry("llmFallback", Boolean.TRUE.equals(vo.getLlmFallback())),
-                Map.entry("computedAt", vo.getComputedAt()),
-                Map.entry("expireAt", vo.getExpireAt())
-        );
-        try {
-            graphRepository.write("""
-                    MATCH (s:Supplier {id: $supplierId})
-                    SET s.graphRiskScore = $totalScore,
-                        s.graphRiskSupplierScore = $supplierScore,
-                        s.graphRiskHhiScore = $hhiScore,
-                        s.graphRiskPageRankScore = $pageRankScore,
-                        s.graphRiskLlmScore = $llmScore,
-                        s.graphRiskHhiWeight = $hhiWeight,
-                        s.graphRiskPageRankWeight = $pageRankWeight,
-                        s.graphRiskLlmWeight = $llmWeight,
-                        s.graphRiskLevel = $riskLevel,
-                        s.graphRiskLlmReason = $llmReason,
-                        s.graphRiskLlmFallback = $llmFallback,
-                        s.graphRiskComputedAt = $computedAt,
-                        s.graphRiskExpireAt = $expireAt
-                    """, params);
-        } catch (Exception e) {
-            log.warn("[GraphScore] 综合评分物化到 Supplier 节点失败 supplierId={}: {}",
-                    vo.getSupplierId(), e.getMessage());
-        }
     }
 
     // ==================== Redis 缓存 ====================
@@ -702,15 +645,6 @@ public class SupplierGraphScoreService {
         return value == null ? defaultValue : value;
     }
 
-    private Long longOrNull(Record r, String key) {
-        Value v = r.get(key);
-        return (v == null || v.isNull()) ? null : v.asLong();
-    }
-
-    private Boolean boolOrNull(Record r, String key) {
-        Value v = r.get(key);
-        return (v == null || v.isNull()) ? null : v.asBoolean();
-    }
 
     private static double clamp(double v, double min, double max) {
         return Math.max(min, Math.min(max, v));

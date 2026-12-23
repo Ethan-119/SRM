@@ -7,7 +7,8 @@ import org.springframework.stereotype.Component;
 /**
  * 供应商图谱风险评分配置。
  *
- * <p>评分方向：0~1，分数越高表示风险越高。</p>
+ * <p>评分公式：HHI + graphPageRank + 关联风险穿透 + LLM 定性风险加权求和；
+ * 分数方向：0~1，分数越高表示风险越高。</p>
  */
 @Data
 @Component
@@ -15,15 +16,18 @@ import org.springframework.stereotype.Component;
 public class SupplierGraphScoreProperties {
 
     /** HHI 供应集中度风险权重 */
-    private double hhiWeight = 0.5;
+    private double hhiWeight = 0.4;
 
     /** graphPageRank 关系中心度风险权重 */
-    private double pageRankWeight = 0.3;
+    private double pageRankWeight = 0.2;
+
+    /** 关联风险穿透风险权重 */
+    private double relationRiskWeight = 0.2;
 
     /** LLM 定性风险权重 */
     private double llmWeight = 0.2;
 
-    /** 最终评分 Redis / 节点物化 TTL（秒） */
+    /** 最终评分 Redis 缓存 TTL（秒） */
     private long ttlSeconds = 180;
 
     /** 全图 PageRank 缓存 TTL（秒） */

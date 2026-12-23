@@ -20,10 +20,10 @@ import java.util.Objects;
  * <p>权重：价格 35% / 质量 25% / 交期 20% / 服务 10% / 图谱风险 10%。</p>
  *
  * <p>风险维度不再单独计算轻量风险，而是复用 {@link SupplierGraphScoreService}：
- * 图谱风险分 = HHI 50% + graphPageRank 30% + LLM 20%，范围 0~1，越高风险越高；
+ * 图谱风险分 = HHI + graphPageRank + 关联风险穿透 + LLM 四部分加权，范围 0~1，越高风险越高；
  * 五维评分中换算为 0~100 的正向风险分：{@code (1 - 图谱风险分) * 100}。</p>
  *
- * <p>性能：画像和供应统计各 1 次批量查询；图谱风险评分走 3 分钟 Redis/节点物化缓存，
+ * <p>性能：画像和供应统计各 1 次批量查询；图谱风险评分走 PostgreSQL 权威值 + Redis 缓存，
  * 批量评分时不会重复执行 HHI、PageRank、LLM。</p>
  */
 @Slf4j
@@ -147,7 +147,7 @@ public class SupplierScoreService {
         return map;
     }
 
-    /** 复用图谱风险评分（3 分钟物化缓存），单个供应商失败时降级为中性风险 0.5。 */
+    /** 复用图谱风险评分（PostgreSQL 权威值 + Redis 缓存），单个供应商失败时降级为中性风险 0.5。 */
     private Map<Long, SupplierGraphScoreVO> loadGraphScores(List<Long> ids) {
         Map<Long, SupplierGraphScoreVO> map = new HashMap<>();
         for (Long id : ids) {
@@ -196,6 +196,7 @@ public class SupplierScoreService {
         return "图谱风险分 " + round(graphScore.getTotalScore())
                 + "（HHI " + fmt(graphScore.getHhiScore())
                 + " / PageRank " + fmt(graphScore.getPageRankScore())
+                + " / 关联风险 " + fmt(graphScore.getRelationRiskScore())
                 + " / LLM " + fmt(graphScore.getLlmScore())
                 + "），风险等级：" + graphScore.getRiskLevel();
     }

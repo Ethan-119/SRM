@@ -6,21 +6,34 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 一次混合检索的分层 trace：记录各中间层的原始输出，用于评测归因（定位"错在哪一层"）。
+ * 一次检索的分层 trace：记录各阶段中间输出，用于评测归因。
  */
 @Data
 public class RetrievalTrace {
 
+    /** 查询意图 */
+    private String queryIntent;
+
     /** pgvector 原始 top-N 命中（docId + 余弦相似度 + 排名，未做任何过滤/重排）。 */
     private List<LayerHit> vectorRawHits;
 
-    /** Neo4j 合规过滤剔除的文档 ID。 */
+    /** 合规前置过滤可推荐供应商数量。 */
+    private Integer eligibleSupplierCount;
+
+    /** 风险过滤剔除的文档 ID（兼容原有字段）。 */
     private List<String> filterDroppedDocIds;
 
-    /** 触发剔除的"不合规供应商名"。 */
-    private List<String> filterInvalidNames;
 
-    /** rerank 精排后的命中（docId + 分数 + 排名）；跳过 rerank 的消融模式下为空。 */
+    /** Neo4j 风险分析检查的供应商 ID。 */
+    private List<Long> riskCheckedSupplierIds;
+
+    /** Neo4j 风险分析剔除的高风险供应商 ID。 */
+    private List<Long> riskDroppedSupplierIds;
+
+    /** 候选供应商风险分（0~1，越高风险越高）。 */
+    private Map<Long, Double> supplierRiskScores;
+
+    /** 最终排序后的命中（rerank 分或结构化排序后的相似度）；跳过时为空。 */
     private List<LayerHit> rerankHits;
 
     /** 各层耗时（毫秒）：vector / graph / rerank。 */

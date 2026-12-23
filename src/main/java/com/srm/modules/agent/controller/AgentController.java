@@ -2,6 +2,7 @@ package com.srm.modules.agent.controller;
 
 import cn.hutool.json.JSONUtil;
 import com.srm.common.Result;
+import com.srm.common.exception.BusinessException;
 import com.srm.common.util.UserContext;
 import com.srm.modules.agent.dto.AgentChatDTO;
 import com.srm.modules.agent.dto.ChatMessage;
@@ -14,6 +15,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -57,7 +59,17 @@ public class AgentController {
         // 显式 subscribe + dispose：客户端断开时（写出失败 → onError）会取消上游订阅，
         // 从而触发 AgentService.stream 里的 doFinally（落库半截答案 + 释放 session 信号量）。
         // 原来的 toIterable () 阻塞迭代在写出异常时不会取消订阅，doFinally 收不到 CANCEL。
-        Disposable subscription = agentService.stream(request.getQuery(), request.getSessionId(), userId)
+        Flux<String> stream;
+        try {
+            stream = agentService.stream(request.getQuery(), request.getSessionId(), userId);
+        } catch (Exception e) {
+            log.warn("Agent stream init failed: {}", e.getMessage());
+            writeSseQuietly(out, "data: " + sseContent("[错误] " + streamErrorMessage(e)) + "\n\n");
+            writeSseQuietly(out, "data: {\"done\": true}\n\n");
+            return;
+        }
+
+        Disposable subscription = stream
                 .doFinally(sig -> finished.countDown())
                 .subscribe(
                         chunk -> writeSse(out, "data: " + sseContent(chunk) + "\n\n"),
@@ -66,7 +78,7 @@ public class AgentController {
                                 // 客户端断开导致的写失败，属正常，静默
                             } else {
                                 log.error("Agent stream failed", err);
-                                writeSseQuietly(out, "data: {\"content\": \"[错误] AI 服务暂时不可用，请稍后重试\"}\n\n");
+                                writeSseQuietly(out, "data: " + sseContent("[错误] " + streamErrorMessage(err)) + "\n\n");
                                 writeSseQuietly(out, "data: {\"done\": true}\n\n");
                             }
                         },
@@ -117,5 +129,12 @@ public class AgentController {
 
     private String sseContent(String chunk) {
         return JSONUtil.toJsonStr(Map.of("content", chunk));
+    }
+
+    private String streamErrorMessage(Throwable error) {
+        if (error instanceof BusinessException && error.getMessage() != null && !error.getMessage().isBlank()) {
+            return error.getMessage();
+        }
+        return "AI 服务暂时不可用，请稍后重试";
     }
 }

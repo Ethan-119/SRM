@@ -4,6 +4,7 @@ import com.srm.config.RabbitMqConfig;
 import com.srm.modules.graph.service.Neo4jSyncRetryService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -22,6 +23,9 @@ public class SupplierGraphSyncPublisher {
     private final RabbitTemplate rabbitTemplate;
     private final Neo4jSyncRetryService neo4jSyncRetryService;
 
+    @Value(RabbitMqConfig.SUPPLIER_GRAPH_SYNC_QUEUE_EXPRESSION)
+    private String queueName = RabbitMqConfig.SUPPLIER_GRAPH_SYNC_QUEUE;
+
     public SupplierGraphSyncPublisher(RabbitTemplate rabbitTemplate,
                                       Neo4jSyncRetryService neo4jSyncRetryService) {
         this.rabbitTemplate = rabbitTemplate;
@@ -38,7 +42,7 @@ public class SupplierGraphSyncPublisher {
             return;
         }
         try {
-            rabbitTemplate.convertAndSend(RabbitMqConfig.SUPPLIER_GRAPH_SYNC_QUEUE,
+            rabbitTemplate.convertAndSend(queueName,
                     SupplierGraphSyncMessage.upsert(ids));
             log.info("[SupplierGraphSync] 已发送增量同步消息 upsert count={}", ids.size());
         } catch (Exception e) {

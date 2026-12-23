@@ -28,7 +28,7 @@ public class SupplierGraphSyncListener {
         this.neo4jSyncRetryService = neo4jSyncRetryService;
     }
 
-    @RabbitListener(queues = RabbitMqConfig.SUPPLIER_GRAPH_SYNC_QUEUE)
+    @RabbitListener(queues = RabbitMqConfig.SUPPLIER_GRAPH_SYNC_QUEUE_EXPRESSION)
     public void onSupplierSync(SupplierGraphSyncMessage message) {
         if (message == null || message.supplierIds() == null || message.supplierIds().isEmpty()) {
             log.warn("[SupplierGraphSync] 收到空消息，忽略");

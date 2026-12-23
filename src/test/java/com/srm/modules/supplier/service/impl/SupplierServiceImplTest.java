@@ -3,6 +3,9 @@ package com.srm.modules.supplier.service.impl;
 import com.srm.common.exception.BusinessException;
 import com.srm.modules.graph.service.Neo4jSyncRetryService;
 import com.srm.modules.graph.service.Neo4jSyncService;
+import com.srm.modules.rag.dto.RagDocumentDTO;
+import com.srm.modules.rag.mq.RagDocumentSyncPublisher;
+import com.srm.modules.rag.service.RagDocumentFactory;
 import com.srm.modules.supplier.mq.SupplierGraphSyncPublisher;
 import com.srm.modules.supplier.entity.Supplier;
 import com.srm.modules.supplier.mapper.SupplierMapper;
@@ -44,6 +47,10 @@ class SupplierServiceImplTest {
     private Neo4jSyncRetryService neo4jSyncRetryService;
     @Mock
     private SupplierGraphSyncPublisher supplierGraphSyncPublisher;
+    @Mock
+    private RagDocumentSyncPublisher ragDocumentSyncPublisher;
+    @Mock
+    private RagDocumentFactory ragDocumentFactory;
 
     private SupplierServiceImpl supplierService;
 
@@ -51,7 +58,8 @@ class SupplierServiceImplTest {
     void setUp() {
         supplierService = new SupplierServiceImpl(
                 stringRedisTemplate, redissonClient, neo4jSyncService,
-                neo4jSyncRetryService, supplierGraphSyncPublisher);
+                neo4jSyncRetryService, supplierGraphSyncPublisher,
+                ragDocumentSyncPublisher, ragDocumentFactory);
         ReflectionTestUtils.setField(supplierService, "baseMapper", supplierMapper);
     }
 
@@ -159,14 +167,18 @@ class SupplierServiceImplTest {
     void save_setsRegisterStatusAndPublishesUpsert() {
         Supplier s = new Supplier();
         s.setSupplierName("测试供应商");
+        RagDocumentDTO ragDoc = new RagDocumentDTO();
+        ragDoc.setId("supplier-1");
         when(supplierMapper.insert(any(Supplier.class))).thenAnswer(inv -> {
             inv.<Supplier>getArgument(0).setId(1L);
             return 1;
         });
+        when(ragDocumentFactory.supplierDoc(any(Supplier.class))).thenReturn(ragDoc);
 
         assertTrue(supplierService.save(s));
         assertEquals(0, s.getStatus());
         verify(supplierGraphSyncPublisher).publishUpsert(List.of(1L));
+        verify(ragDocumentSyncPublisher).publishUpsert(ragDoc);
     }
 
     @Test

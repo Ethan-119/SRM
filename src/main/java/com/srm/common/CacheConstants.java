@@ -1,7 +1,10 @@
 package com.srm.common;
 
 /**
- * Redis 缓存 Key 前缀常量
+ * Redis Key 前缀常量。
+ *
+ * <p>统一约定：数据缓存使用 {@code srm:{module}:{domain}:{resource}:{identifier}}，
+ * 分布式锁使用 {@code srm:lock:{module}:{domain}:{resource}:{identifier}}。</p>
  */
 public final class CacheConstants {
 
@@ -47,37 +50,38 @@ public final class CacheConstants {
     /** 字典类型互斥锁 — 防缓存击穿 */
     public static final String LOCK_DICT_TYPE = "srm:lock:dict:type:";
 
-    /** Agent 会话原始消息窗口（LIST）：当前尚未摘要的最近消息，长期原文在 PG srm_agent_message 表 */
-    public static final String AGENT_HISTORY_KEY = "srm:agent:history:";
+    // ========== Agent 会话记忆 ==========
 
-    /** Agent 会话摘要生成中的原始消息缓冲（LIST），用于摘要异步失败重试和上下文保底 */
-    public static final String AGENT_SUMMARY_PENDING_KEY = "srm:agent:summary:pending:";
+    /** Redis 原始消息热窗口（LIST）：仅缓存近期未摘要消息，长期原文在 PG srm_agent_message */
+    public static final String AGENT_HISTORY_KEY = "srm:agent:memory:history:";
 
-    /** Agent 会话滚动摘要（STRING）：与原始消息窗口分离，避免污染前端聊天记录 */
-    public static final String AGENT_SUMMARY_KEY = "srm:agent:summary:";
+    /** Redis 摘要生成中的待压缩批次（LIST），摘要成功后删除 */
+    public static final String AGENT_SUMMARY_PENDING_KEY = "srm:agent:memory:summary:pending:";
 
-    /** Agent 会话记忆分布式锁 — 按「用户 + 会话」粒度，串行化同一会话内的读改写 */
-    public static final String LOCK_AGENT_HISTORY = "srm:lock:agent:history:";
+    /** Redis 最近一次滚动摘要缓存（STRING），长期摘要快照在 PG srm_agent_memory_summary */
+    public static final String AGENT_SUMMARY_KEY = "srm:agent:memory:summary:";
 
-    /** Agent 会话摘要生成分布式锁 — 避免同一会话重复触发摘要 */
-    public static final String LOCK_AGENT_SUMMARY = "srm:lock:agent:summary:";
+    /** Agent 会话历史分布式锁 — 按「用户 + 会话」粒度 */
+    public static final String LOCK_AGENT_HISTORY = "srm:lock:agent:memory:history:";
+
+    /** Agent 会话摘要分布式锁 — 避免同一会话重复生成摘要 */
+    public static final String LOCK_AGENT_SUMMARY = "srm:lock:agent:memory:summary:";
 
     // ========== 供应商图谱风险评分 ==========
 
     /** 供应商图谱综合风险评分缓存 */
-    public static final String SUPPLIER_GRAPH_SCORE_KEY = "srm:graph:supplier-score:";
+    public static final String SUPPLIER_GRAPH_SCORE_KEY = "srm:graph:supplier:score:";
 
-    /** 供应商图谱综合风险评分互斥锁 */
-    public static final String LOCK_SUPPLIER_GRAPH_SCORE = "srm:lock:graph:supplier-score:";
 
     /** 全图供应商 PageRank 缓存 */
-    public static final String GRAPH_PAGERANK_CACHE_KEY = "srm:graph:pagerank:supplier";
+    public static final String GRAPH_PAGERANK_CACHE_KEY = "srm:graph:pagerank:suppliers";
 
     /** 全图供应商 PageRank 刷新锁 */
     public static final String LOCK_GRAPH_PAGERANK = "srm:lock:graph:pagerank";
 
     /** 供应商 LLM 风险分缓存 */
-    public static final String GRAPH_LLM_SCORE_KEY = "srm:graph:llm-score:";
+    public static final String GRAPH_LLM_SCORE_KEY = "srm:graph:supplier:llm-score:";
+
     /** Neo4j 增量同步失败重试队列（Redis Hash） */
-    public static final String NEO4J_SYNC_RETRY_KEY = "srm:neo4j:sync:retry";
+    public static final String NEO4J_SYNC_RETRY_KEY = "srm:graph:sync:neo4j:retry";
 }

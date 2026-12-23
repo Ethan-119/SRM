@@ -18,10 +18,24 @@ public class RagDocumentListener {
 
     private final RagDocumentService ragDocumentService;
 
-    @RabbitListener(queues = RabbitMqConfig.RAG_DOCUMENT_QUEUE)
+    @RabbitListener(queues = RabbitMqConfig.RAG_DOCUMENT_QUEUE_EXPRESSION)
     public void onDocumentTask(RagDocumentDTO dto) {
-        if (dto == null || dto.getId() == null || dto.getContent() == null) {
+        if (dto == null || dto.getId() == null) {
             log.warn("收到非法文档消息，忽略");
+            return;
+        }
+        if (RagDocumentDTO.ACTION_DELETE.equalsIgnoreCase(dto.getAction())) {
+            log.info("收到文档删除任务 id={}", dto.getId());
+            try {
+                ragDocumentService.delete(dto.getId());
+                log.info("文档删除完成 id={}", dto.getId());
+            } catch (Exception e) {
+                log.error("文档删除失败 id={}", dto.getId(), e);
+            }
+            return;
+        }
+        if (dto.getContent() == null) {
+            log.warn("收到缺少正文的文档消息，忽略 id={}", dto.getId());
             return;
         }
         log.info("收到文档向量化任务 id={}", dto.getId());

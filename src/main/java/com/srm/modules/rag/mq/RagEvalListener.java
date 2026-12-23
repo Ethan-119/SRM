@@ -23,18 +23,22 @@ public class RagEvalListener {
     private final RagEvalRunner ragEvalRunner;
     private final RagEvalStoreService ragEvalStoreService;
 
-    @RabbitListener(queues = RabbitMqConfig.RAG_EVAL_QUEUE)
+    @RabbitListener(queues = RabbitMqConfig.RAG_EVAL_QUEUE_EXPRESSION)
     public void onEvalTask(EvalTaskMessage message) {
         RetrieveMode mode = RetrieveMode.from(message.ablate());
         log.info("收到评测任务 runId={}, topK={}, ablate={}", message.runId(), message.topK(), mode);
-        ragEvalStoreService.markRunning(message.runId());
         try {
-            EvalReport report = ragEvalRunner.run(ragEvalService.loadGoldenDataset(), message.topK(), mode);
+            ragEvalStoreService.markRunning(message.runId());
+            EvalReport report = ragEvalRunner.run(message.runId(), ragEvalService.loadGoldenDataset(), message.topK(), mode);
             ragEvalStoreService.markCompleted(message.runId(), report);
             log.info("评测任务完成 runId={}, 用例数={}", message.runId(), report.getTotalCases());
         } catch (Exception e) {
-            log.error("评测任务失败 runId={}", message.runId(), e);
-            ragEvalStoreService.markFailed(message.runId());
+            log.error("评测任务失败 runId={}, mode={}, topK={}", message.runId(), mode, message.topK(), e);
+            try {
+                ragEvalStoreService.markFailed(message.runId());
+            } catch (Exception markFailedException) {
+                log.error("评测任务状态回写 FAILED 也失败 runId={}", message.runId(), markFailedException);
+            }
         }
     }
 }

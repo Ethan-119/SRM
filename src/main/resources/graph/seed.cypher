@@ -1,7 +1,7 @@
 // ============================================
 // SRM 供应商知识图谱 - 线上初始化种子数据
 // 与 sql/testdata.sql 的 200 家供应商对齐（Supplier.id = srm_supplier.id）
-// 约束/索引见 sql/schema.cypher；执行：cypher-shell -f sql/seed.cypher
+// 约束/索引由应用启动加载 graph/schema-indexes.cypher；本文件由 Neo4jSeedService 从 classpath 加载
 // ============================================
 
 // ---- 地域 ----
